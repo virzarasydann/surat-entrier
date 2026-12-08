@@ -1,6 +1,6 @@
 [package]
 name = "surat-core"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "UI-free core logic for SuratEntrier (Excel, PDF, DOCX, recap Word generation)"
 

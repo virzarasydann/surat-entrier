@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "surat-entrier"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Single-binary Rust desktop app for HMD TEP FIP UM 2026 letter recap"
 
