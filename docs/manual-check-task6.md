@@ -1,6 +1,6 @@
 # Manual Check: Task 6 (UI Shell, Validation View, Record & Export)
 
-Design Read: Offline desktop letter-reconciliation utility for organization/campus administrative staff, in a warm paper-and-ink register ledger style (light default + working light/dark toggle, brand subtitle "made by virzarasydan"), dial ENERGY 1 / RHYTHM 1 / MOTION 1.
+Design Read: Offline desktop letter-reconciliation utility for organization/campus administrative staff, in a clean editorial cream, vermilion, and ink style extracted via `antislop-pixel` into `design.md` from `screenshotDesign.png` (Light default + working Light/Dark toggle, bundled SIL-OFL `Barlow Condensed ExtraBold` + `Liberation Sans`, brand subtitle "made by virzarasydan"), dial ENERGY 2 / RHYTHM 2 / MOTION 1.
 
 Baseline (Step 2, before Task 6 implementation): app opened blank window titled `SuratEntrier`; all items failed before implementation.
 
@@ -17,4 +17,4 @@ Verification Date: 2026-12-08 (live app run on ThinkPad `:0.0`, screenshots capt
 - [x] **Ambiguous date gating:** Verified via `02`/`04` (`05/02/2026 [Ambigu]`, `01/05/2026 [Ambigu]`) and unit test: ambiguous Excel date blocks export until `"Konfirmasi Tanggal Masuk"` is pressed.
 - [x] **Catat ke Excel (write-back):** Wired directly to dynamic `surat_core::excel_write::append_row` (backup + atomic rename, clean missing-month insertion outside prior merged spans, `<hyperlinks>` ref shifting) and `create_new_register`, disabled until confirmed and writable sheet detected.
 - [x] **Export Word:** Wired directly to `surat_core::word::build_recap_docx` (multiline `Acara` emitted as separate paragraphs), enabled only when >= 1 checked row and zero unconfirmed yellow/red/ambiguous fields (`02` disabled vs `03` enabled).
-- [x] **Theme toggle & accessibility:** Both Light (`01`, `02`, `04`) and Dark (`03`) verified visually and mathematically across all 40 pairs (`>= 4.5:1` text, `>= 3.0:1` borders `#8A8478` Light / `#6B788E` Dark, `>= 5.9:1` focus rings); long `ACARA` wraps cleanly; empty/loading/error states + distinct yellow warning banner visible; keyboard navigation (`Tab`, `Up`/`Down`, `Escape`) wired.
+- [x] **Theme toggle & accessibility:** Both Light (`01`, `02`, `04`, `05`) and Dark (`03`) verified visually and mathematically across all 44 pairs (`>= 5.00:1` text, `>= 3.78:1` interactive borders `#767267` Light / `#858074` Dark, `>= 6.02:1` focus rings); soft `1px` warm-sand hairline on passive white cards over `#F3F3E9` cream; long `ACARA` wraps cleanly; empty/loading/error states + distinct yellow warning banner visible; keyboard navigation (`Tab`, `Up`/`Down`, `Escape`) wired.

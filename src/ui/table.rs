@@ -3,8 +3,11 @@ use surat_core::jenis::JENIS_VOCABULARY;
 use surat_core::model::LinkConfidence;
 
 use crate::state::{ExcelMode, FieldValidation, RowOrigin, TableRowState, WorkspaceState};
-use crate::theme::Palette;
-use crate::ui::{primary_button, status_chip, validation_colors, validation_tone, Tone};
+use crate::theme::{bold_text, Palette};
+use crate::ui::{
+    editorial_card, primary_button, secondary_button, section_heading, status_chip,
+    validation_colors, validation_tone, Tone,
+};
 
 /// Step 2 left pane: Excel source selector, scrollable 8-column row table, selected-row
 /// validation/edit panel, and Catat ke Excel / Export Word actions.
@@ -14,88 +17,84 @@ pub fn show_step2_left_pane(
     palette: &Palette,
 ) {
     // 1. Excel source bar (Existing vs New File)
-    Frame::new()
-        .fill(palette.panel_bg)
-        .stroke(Stroke::new(1.0_f32, palette.border))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Target Excel:").strong());
-                let prev_mode = ws.excel_mode;
-                ui.selectable_value(&mut ws.excel_mode, ExcelMode::Existing, "File Existing");
-                ui.selectable_value(&mut ws.excel_mode, ExcelMode::NewFile, "File Excel Baru");
-                if ws.excel_mode != prev_mode {
-                    ws.rebuild_table_rows();
-                }
+    editorial_card(palette, Margin::same(10)).show(ui, |ui| {
+        ui.set_min_width((ui.available_width() - 20.0_f32).max(260.0_f32));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(bold_text("TARGET EXCEL", 12.0_f32, palette.brand_title));
+            let prev_mode = ws.excel_mode;
+            ui.selectable_value(&mut ws.excel_mode, ExcelMode::Existing, "File Existing");
+            ui.selectable_value(&mut ws.excel_mode, ExcelMode::NewFile, "File Excel Baru");
+            if ws.excel_mode != prev_mode {
+                ws.rebuild_table_rows();
+            }
 
-                ui.separator();
+            ui.separator();
 
-                match ws.excel_mode {
-                    ExcelMode::Existing => {
-                        if ui.button("Pilih File Excel").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .set_title("Pilih file register Excel (.xlsx / .xls)")
-                                .add_filter("Excel", &["xlsx", "xls"])
-                                .pick_file()
-                            {
-                                ws.load_existing_excel(&path);
-                            }
-                        }
-
-                        if !ws.available_sheets.is_empty() {
-                            let mut next_sheet = ws.selected_sheet.clone();
-                            egui::ComboBox::from_id_salt("excel_sheet_combo")
-                                .selected_text(&ws.selected_sheet)
-                                .show_ui(ui, |ui| {
-                                    for name in &ws.available_sheets {
-                                        ui.selectable_value(&mut next_sheet, name.clone(), name);
-                                    }
-                                });
-                            if next_sheet != ws.selected_sheet {
-                                ws.select_sheet(&next_sheet);
-                            }
-                        }
-
-                        if let Some(p) = &ws.excel_path {
-                            let name = p
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            ui.label(RichText::new(name).small().color(palette.text_secondary));
+            match ws.excel_mode {
+                ExcelMode::Existing => {
+                    if ui.button("Pilih File Excel").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_title("Pilih file register Excel (.xlsx / .xls)")
+                            .add_filter("Excel", &["xlsx", "xls"])
+                            .pick_file()
+                        {
+                            ws.load_existing_excel(&path);
                         }
                     }
-                    ExcelMode::NewFile => {
-                        if ui.button("Pilih Lokasi Simpan (.xlsx)").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .set_title("Simpan register Excel baru")
-                                .set_file_name("Register-Surat-2026.xlsx")
-                                .add_filter("Excel Workbook", &["xlsx"])
-                                .save_file()
-                            {
-                                ws.set_new_excel_target(path);
-                            }
-                        }
-                        ui.label("Sheet:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut ws.new_excel_sheet)
-                                .desired_width(120.0_f32),
-                        );
-                        if let Some(p) = &ws.new_excel_path {
-                            let name = p
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            ui.label(RichText::new(name).small().color(palette.text_secondary));
+
+                    if !ws.available_sheets.is_empty() {
+                        let mut next_sheet = ws.selected_sheet.clone();
+                        egui::ComboBox::from_id_salt("excel_sheet_combo")
+                            .selected_text(&ws.selected_sheet)
+                            .show_ui(ui, |ui| {
+                                for name in &ws.available_sheets {
+                                    ui.selectable_value(&mut next_sheet, name.clone(), name);
+                                }
+                            });
+                        if next_sheet != ws.selected_sheet {
+                            ws.select_sheet(&next_sheet);
                         }
                     }
+
+                    if let Some(p) = &ws.excel_path {
+                        let name = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        ui.label(RichText::new(name).small().color(palette.text_secondary));
+                    }
                 }
-            });
+                ExcelMode::NewFile => {
+                    if ui.button("Pilih Lokasi Simpan (.xlsx)").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_title("Simpan register Excel baru")
+                            .set_file_name("Register-Surat-2026.xlsx")
+                            .add_filter("Excel Workbook", &["xlsx"])
+                            .save_file()
+                        {
+                            ws.set_new_excel_target(path);
+                        }
+                    }
+                    ui.label("Sheet:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ws.new_excel_sheet)
+                            .desired_width(120.0_f32),
+                    );
+                    if let Some(p) = &ws.new_excel_path {
+                        let name = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        ui.label(RichText::new(name).small().color(palette.text_secondary));
+                    }
+                }
+            }
         });
+    });
 
-    ui.add_space(6.0_f32);
+    ui.add_space(8.0_f32);
 
-    // 2. Action bar (select all/clear, Catat ke Excel, Export Word)
+    // 2. Action bar (Catat ke Excel, Export Word, quick selection)
     let can_record = ws.can_record_excel();
     let can_export = ws.can_export_word();
     let checked_count = ws.checked_rows().len();
@@ -135,101 +134,96 @@ pub fn show_step2_left_pane(
             }
         }
 
-        ui.separator();
-        if ui.small_button("Centang Tervalidasi").clicked() {
+        ui.add_space(4.0_f32);
+        if secondary_button(ui, palette, "Centang Tervalidasi", true).clicked() {
             for r in &mut ws.table_rows {
                 if r.can_export_to_word() {
                     r.selected_for_export = true;
                 }
             }
         }
-        if ui.small_button("Bersihkan Centang").clicked() {
+        if secondary_button(ui, palette, "Bersihkan Centang", true).clicked() {
             for r in &mut ws.table_rows {
                 r.selected_for_export = false;
             }
         }
     });
 
-    ui.add_space(6.0_f32);
+    ui.add_space(8.0_f32);
 
     // 3. Scrollable row table (all 8 Word columns + validation state)
-    let table_height = (ui.available_height() - 275.0_f32).max(150.0_f32);
+    let table_height = (ui.available_height() - 295.0_f32).max(140.0_f32);
     if ws.table_rows.is_empty() {
-        Frame::new()
-            .fill(palette.panel_bg)
-            .stroke(Stroke::new(1.0_f32, palette.border))
-            .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::same(18))
-            .show(ui, |ui| {
-                ui.label(RichText::new("Belum ada baris data").strong());
-                ui.add_space(4.0_f32);
-                ui.label(
-                    RichText::new(
-                        "Pilih file Excel existing di atas atau upload surat di Step 1 agar baris muncul di tabel ini.",
-                    )
-                    .color(palette.text_secondary),
-                );
-            });
+        editorial_card(palette, Margin::same(22)).show(ui, |ui| {
+            section_heading(ui, palette, "Belum Ada Baris Data");
+            ui.add_space(4.0_f32);
+            ui.label(
+                RichText::new(
+                    "Pilih file Excel existing di atas atau upload surat di Step 1 agar baris muncul di tabel ini.",
+                )
+                .color(palette.text_secondary),
+            );
+        });
     } else {
         let mut row_clicked: Option<usize> = None;
 
-        Frame::new()
-            .fill(palette.panel_bg)
-            .stroke(Stroke::new(1.0_f32, palette.border))
-            .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::same(4))
-            .show(ui, |ui| {
-                // Single horizontal scroll area capped to `table_height` wrapping a pinned header strip
-                // + vertical scroll body, with strict fixed column widths so headers align to the pixel.
-                let col_widths: [f32; 10] = [
-                    30.0,  // Pilih
-                    118.0, // Status
-                    28.0,  // No
-                    112.0, // Instansi
-                    128.0, // No Surat
-                    96.0,  // Jenis / Hal
-                    108.0, // Tgl Masuk
-                    92.0,  // Tgl Kegiatan
-                    185.0, // Acara / Kegiatan
-                    110.0, // Kepada
-                ];
-                let headers = [
-                    "Pilih",
-                    "Status",
-                    "No",
-                    "Instansi",
-                    "No Surat",
-                    "Jenis / Hal",
-                    "Tgl Masuk",
-                    "Tgl Kegiatan",
-                    "Acara / Kegiatan",
-                    "Kepada",
-                ];
+        editorial_card(palette, Margin::same(6)).show(ui, |ui| {
+            // Single horizontal scroll area capped to `table_height` wrapping a pinned ink header strip
+            // + vertical scroll body, with strict fixed column widths so headers align to the pixel.
+            let col_widths: [f32; 10] = [
+                34.0,  // Pilih
+                120.0, // Status
+                30.0,  // No
+                114.0, // Instansi
+                130.0, // No Surat
+                98.0,  // Jenis / Hal
+                110.0, // Tgl Masuk
+                94.0,  // Tgl Kegiatan
+                185.0, // Acara / Kegiatan
+                110.0, // Kepada
+            ];
+            let headers = [
+                "PILIH",
+                "STATUS",
+                "NO",
+                "INSTANSI",
+                "NO SURAT",
+                "JENIS / HAL",
+                "TGL MASUK",
+                "TGL KEGIATAN",
+                "ACARA / KEGIATAN",
+                "KEPADA",
+            ];
 
-                egui::ScrollArea::horizontal()
-                    .id_salt("step2_excel_table_h")
-                    .max_height(table_height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        // Pinned header row
-                        Frame::new()
-                            .fill(palette.header_bg)
-                            .inner_margin(Margin::symmetric(4, 4))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0_f32;
-                                    for (title, &w) in headers.iter().zip(col_widths.iter()) {
-                                        fixed_col(ui, w, |ui| {
-                                            ui.label(
-                                                RichText::new(*title)
-                                                    .small()
-                                                    .strong()
-                                                    .color(palette.text_primary),
-                                            );
-                                        });
-                                    }
-                                });
+            egui::ScrollArea::horizontal()
+                .id_salt("step2_excel_table_h")
+                .max_height(table_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    // Pinned ink editorial header row
+                    Frame::new()
+                        .fill(palette.table_head_bg)
+                        .corner_radius(CornerRadius {
+                            nw: 6,
+                            ne: 6,
+                            sw: 0,
+                            se: 0,
+                        })
+                        .inner_margin(Margin::symmetric(6, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0_f32;
+                                for (title, &w) in headers.iter().zip(col_widths.iter()) {
+                                    fixed_col(ui, w, |ui| {
+                                        ui.label(bold_text(
+                                            *title,
+                                            11.0_f32,
+                                            palette.table_head_text,
+                                        ));
+                                    });
+                                }
                             });
+                        });
 
                         egui::ScrollArea::vertical()
                             .id_salt("step2_excel_table_v")
@@ -650,44 +644,42 @@ fn validated_cell(
 }
 
 fn show_row_editor(ui: &mut egui::Ui, row: &mut TableRowState, palette: &Palette) {
-    Frame::new()
-        .fill(palette.panel_bg)
-        .stroke(Stroke::new(1.0_f32, palette.border))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Validasi & Koreksi Baris Terpilih").strong());
-                ui.separator();
-                if ui.button("Konfirmasi 3 Field (OK)").clicked() {
-                    row.confirm_all_three();
-                }
-                if row.has_unconfirmed_date() && ui.button("Konfirmasi Tanggal Masuk").clicked() {
-                    row.date_confirmed = true;
-                }
-            });
-
-            if row.has_unconfirmed_date() {
-                ui.add_space(4.0_f32);
-                status_chip(
-                    ui,
-                    palette,
-                    Tone::Yellow,
-                    "Tanggal Excel ini tersimpan sebagai tanggal numerik (hari <= 12). Periksa apakah DD/MM sudah benar lalu tekan Konfirmasi Tanggal Masuk.",
-                );
-            }
-
+    editorial_card(palette, Margin::same(10)).show(ui, |ui| {
+        ui.set_min_width((ui.available_width() - 20.0_f32).max(260.0_f32));
+        ui.horizontal_wrapped(|ui| {
+            section_heading(ui, palette, "Validasi & Koreksi Baris Terpilih");
             ui.add_space(6.0_f32);
+            if secondary_button(ui, palette, "Konfirmasi 3 Field (OK)", true).clicked() {
+                row.confirm_all_three();
+            }
+            if row.has_unconfirmed_date()
+                && secondary_button(ui, palette, "Konfirmasi Tanggal Masuk", true).clicked()
+            {
+                row.date_confirmed = true;
+            }
+        });
 
-            egui::ScrollArea::vertical()
-                .id_salt("step2_row_editor_scroll")
-                .max_height(225.0_f32)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    egui::Grid::new("step2_row_editor_grid")
-                        .num_columns(4)
-                        .spacing([8.0_f32, 5.0_f32])
-                        .show(ui, |ui| {
+        if row.has_unconfirmed_date() {
+            ui.add_space(4.0_f32);
+            status_chip(
+                ui,
+                palette,
+                Tone::Yellow,
+                "Tanggal Excel ini tersimpan sebagai tanggal numerik (hari <= 12). Periksa apakah DD/MM sudah benar lalu tekan Konfirmasi Tanggal Masuk.",
+            );
+        }
+
+        ui.add_space(4.0_f32);
+
+        egui::ScrollArea::vertical()
+            .id_salt("step2_row_editor_scroll")
+            .max_height(245.0_f32)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Grid::new("step2_row_editor_grid")
+                    .num_columns(4)
+                    .spacing([8.0_f32, 4.0_f32])
+                    .show(ui, |ui| {
                             // 1. Jenis Surat (validated field)
                             ui.label("Jenis Surat");
                             let jenis_text = if row.jenis.trim().is_empty() {
@@ -750,13 +742,13 @@ fn show_row_editor(ui: &mut egui::Ui, row: &mut TableRowState, palette: &Palette
                             ui.label("Tanggal Masuk");
                             ui.add(
                                 egui::TextEdit::singleline(&mut row.tanggal_masuk)
-                                    .desired_width(200.0_f32)
+                                    .desired_width(185.0_f32)
                                     .font(egui::TextStyle::Monospace),
                             );
                             ui.label("No Surat");
                             ui.add(
                                 egui::TextEdit::singleline(&mut row.no_surat)
-                                    .desired_width(200.0_f32)
+                                    .desired_width(185.0_f32)
                                     .font(egui::TextStyle::Monospace),
                             );
                             ui.end_row();
@@ -765,12 +757,12 @@ fn show_row_editor(ui: &mut egui::Ui, row: &mut TableRowState, palette: &Palette
                             ui.label("Tanggal Kegiatan");
                             ui.add(
                                 egui::TextEdit::singleline(&mut row.tanggal_kegiatan)
-                                    .desired_width(200.0_f32),
+                                    .desired_width(185.0_f32),
                             );
                             ui.label("Kepada (Yth.)");
                             ui.add(
                                 egui::TextEdit::singleline(&mut row.kepada)
-                                    .desired_width(200.0_f32),
+                                    .desired_width(185.0_f32),
                             );
                             ui.end_row();
 
@@ -778,13 +770,13 @@ fn show_row_editor(ui: &mut egui::Ui, row: &mut TableRowState, palette: &Palette
                             ui.label("Acara (Word)");
                             ui.add(
                                 egui::TextEdit::multiline(&mut row.acara)
-                                    .desired_width(200.0_f32)
+                                    .desired_width(185.0_f32)
                                     .desired_rows(2),
                             );
                             ui.label("File Surat");
                             ui.add(
                                 egui::TextEdit::singleline(&mut row.file_surat)
-                                    .desired_width(200.0_f32),
+                                    .desired_width(185.0_f32),
                             );
                             ui.end_row();
                         });

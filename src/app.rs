@@ -3,10 +3,11 @@ use std::path::PathBuf;
 use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Stroke};
 
 use crate::state::{AppStep, WorkspaceState};
-use crate::theme::{apply_theme, ThemeMode};
+use crate::theme::{apply_theme, bold_text, display_text, ThemeMode};
 use crate::ui::letter_panel::{show_step1, show_step2_right_pane};
 use crate::ui::pdf_viewer::PdfViewerState;
 use crate::ui::table::show_step2_left_pane;
+use crate::ui::{nav_link_button, primary_button, secondary_button};
 
 /// Optional automated visual-capture runner (invoked only via `--capture-ui <out_dir>`).
 pub struct CaptureSession {
@@ -129,6 +130,13 @@ impl App {
                 self.ws.step = AppStep::Step2ExcelValidation;
                 self.ws.select_row(0);
             }
+            4 => {
+                // Stage 4: Step 1 Empty State Light mode -> bold editorial cream/vermilion poster layout
+                self.theme_mode = ThemeMode::Light;
+                self.ws.letters.clear();
+                self.ws.selected_letter_idx = None;
+                self.ws.step = AppStep::Step1Letters;
+            }
             _ => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
@@ -144,6 +152,7 @@ impl App {
                 1 => "02-step2-validation-light.png",
                 2 => "03-step2-validated-dark.png",
                 3 => "04-step2-pdf-missing-light.png",
+                4 => "05-step1-empty-light.png",
                 _ => return,
             };
             cap.pending_filename = Some(fname.to_string());
@@ -189,49 +198,74 @@ impl eframe::App for App {
         let palette = apply_theme(ctx, self.theme_mode);
         self.handle_keyboard(ctx);
 
-        // Top navigation & theme header
-        egui::TopBottomPanel::top("top_header")
+        // Editorial top navigation bar directly on warm cream canvas (echoing screenshotDesign.png)
+        let header_resp = egui::TopBottomPanel::top("top_header")
             .frame(
                 Frame::new()
-                    .fill(palette.panel_bg)
-                    .stroke(Stroke::new(1.0_f32, palette.border))
-                    .inner_margin(Margin::symmetric(14, 8)),
+                    .fill(palette.canvas_bg)
+                    .inner_margin(Margin::symmetric(20, 12)),
             )
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("SuratEntrier")
-                            .size(18.0_f32)
-                            .strong()
-                            .color(palette.brand_title),
-                    );
-                    ui.label(
-                        RichText::new("made by virzarasydan")
-                            .small()
-                            .color(palette.text_secondary),
-                    );
-                    ui.separator();
+                ui.horizontal(|ui| {
+                    // Left: stacked/editorial condensed vermilion brand mark + author credit
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0_f32;
+                        ui.label(display_text("SURAT ENTRIER", 26.0_f32, palette.brand_title));
+                        ui.label(bold_text(
+                            "made by virzarasydan",
+                            10.5_f32,
+                            palette.text_secondary,
+                        ));
+                    });
 
+                    ui.add_space(28.0_f32);
+
+                    // Center-left: flat uppercase editorial nav links
                     let step1_active = self.ws.step == AppStep::Step1Letters;
                     let step2_active = self.ws.step == AppStep::Step2ExcelValidation;
 
-                    if step_tab_button(ui, &palette, "1. Upload & Periksa Surat", step1_active) {
+                    if nav_link_button(ui, &palette, "1. Upload & Periksa Surat", step1_active) {
                         self.ws.step = AppStep::Step1Letters;
                     }
-                    if step_tab_button(ui, &palette, "2. Validasi Excel & Export", step2_active) {
+                    ui.add_space(12.0_f32);
+                    if nav_link_button(ui, &palette, "2. Validasi Excel & Export", step2_active) {
                         if self.ws.letters_dirty {
                             self.ws.rebuild_table_rows();
                         }
                         self.ws.step = AppStep::Step2ExcelValidation;
                     }
 
+                    // Far right: signature vermilion rounded CTA + ink-outlined theme toggle
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(self.theme_mode.label()).clicked() {
+                        if primary_button(ui, &palette, "+ Upload Surat", true).clicked() {
+                            if let Some(files) = rfd::FileDialog::new()
+                                .set_title("Pilih surat PDF atau DOCX (bisa lebih dari satu)")
+                                .add_filter("Surat (PDF, DOCX)", &["pdf", "docx"])
+                                .pick_files()
+                            {
+                                self.ws.upload_letters(&files);
+                            }
+                        }
+                        ui.add_space(6.0_f32);
+                        if secondary_button(ui, &palette, self.theme_mode.label(), true).clicked() {
                             self.theme_mode = self.theme_mode.toggle();
                         }
                     });
                 });
             });
+        // Subtle 1px warm hairline separating open cream top bar from workspace
+        let hrect = header_resp.response.rect;
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("top_header_rule"),
+        ))
+        .line_segment(
+            [
+                egui::pos2(hrect.left(), hrect.bottom()),
+                egui::pos2(hrect.right(), hrect.bottom()),
+            ],
+            Stroke::new(1.0_f32, palette.card_border),
+        );
 
         // Status / warning / error feedback banners (R-27)
         if self.ws.error_message.is_some()
@@ -317,7 +351,7 @@ impl eframe::App for App {
             .frame(
                 Frame::new()
                     .fill(palette.canvas_bg)
-                    .inner_margin(Margin::same(12)),
+                    .inner_margin(Margin::symmetric(20, 14)),
             )
             .show(ctx, |ui| match self.ws.step {
                 AppStep::Step1Letters => {
@@ -334,7 +368,7 @@ impl eframe::App for App {
                                 show_step2_left_pane(ui, &mut self.ws, &palette);
                             },
                         );
-                        ui.separator();
+                        ui.add_space(12.0_f32);
                         ui.vertical(|ui| {
                             show_step2_right_pane(ui, &mut self.ws, &mut self.viewer, &palette);
                         });
@@ -342,33 +376,6 @@ impl eframe::App for App {
                 }
             });
     }
-}
-
-fn step_tab_button(
-    ui: &mut egui::Ui,
-    palette: &crate::theme::Palette,
-    label: &str,
-    active: bool,
-) -> bool {
-    let fill = if active {
-        palette.accent
-    } else {
-        palette.header_bg
-    };
-    let fg = if active {
-        palette.accent_text
-    } else {
-        palette.text_primary
-    };
-    ui.add(
-        egui::Button::new(RichText::new(label).color(fg).strong())
-            .fill(fill)
-            .stroke(Stroke::new(
-                1.0_f32,
-                if active { palette.accent } else { palette.border },
-            )),
-    )
-    .clicked()
 }
 
 fn save_color_image_png(image: &egui::ColorImage, path: &PathBuf) -> std::io::Result<()> {

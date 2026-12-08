@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, ColorImage, CornerRadius, Frame, Margin, RichText, Stroke, TextureHandle, TextureOptions};
 use surat_core::pdf_render::{pdf_page_count, render_pdf_page};
 
-use crate::theme::Palette;
+use crate::theme::{bold_text, display_text, Palette};
+use crate::ui::editorial_card;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ViewerTab {
@@ -143,25 +144,21 @@ impl PdfViewerState {
             self.current_path = None;
             self.cached = None;
             self.last_error = None;
-            Frame::new()
-                .fill(palette.panel_bg)
-                .stroke(Stroke::new(1.0_f32, palette.border))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::same(16))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new("PDF tidak ditemukan")
-                            .strong()
-                            .color(palette.text_primary),
-                    );
-                    ui.add_space(4.0_f32);
-                    ui.label(
-                        RichText::new(
-                            "Baris Excel terpilih belum berpasangan dengan file PDF/DOCX yang di-upload. Upload surat pasangannya di Step 1 atau pilih surat dari daftar di atas.",
-                        )
-                        .color(palette.text_secondary),
-                    );
-                });
+            editorial_card(palette, Margin::same(22)).show(ui, |ui| {
+                ui.set_min_width((ui.available_width() - 44.0_f32).max(200.0_f32));
+                ui.label(display_text(
+                    "PDF TIDAK DITEMUKAN",
+                    24.0_f32,
+                    palette.brand_title,
+                ));
+                ui.add_space(6.0_f32);
+                ui.label(
+                    RichText::new(
+                        "Baris Excel terpilih belum berpasangan dengan file PDF/DOCX yang di-upload. Upload surat pasangannya di Step 1 atau pilih surat dari daftar di atas.",
+                    )
+                    .color(palette.text_secondary),
+                );
+            });
             return;
         };
 
@@ -169,7 +166,7 @@ impl PdfViewerState {
 
         // Viewer toolbar
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(filename).strong().color(palette.text_primary));
+            ui.label(bold_text(filename, 13.0_f32, palette.text_primary));
             ui.separator();
 
             if is_pdf {
@@ -246,9 +243,9 @@ impl PdfViewerState {
                 self.ensure_page_rendered(ui.ctx(), path);
                 Frame::new()
                     .fill(palette.header_bg)
-                    .stroke(Stroke::new(1.0_f32, palette.border))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::same(8))
+                    .stroke(Stroke::new(1.0_f32, palette.card_border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
                         egui::ScrollArea::both()
                             .id_salt("pdf_canvas_scroll")
@@ -257,7 +254,8 @@ impl PdfViewerState {
                                 if let Some(cached) = &self.cached {
                                     let raw_size = cached.texture.size_vec2();
                                     let display_size = if self.fit_width && raw_size.x > 0.0_f32 {
-                                        let target_w = (ui.available_width() - 16.0_f32).max(260.0_f32);
+                                        let target_w =
+                                            (ui.available_width() - 16.0_f32).max(260.0_f32);
                                         let ratio = target_w / raw_size.x;
                                         egui::vec2(target_w, raw_size.y * ratio)
                                     } else {
@@ -265,7 +263,7 @@ impl PdfViewerState {
                                     };
                                     Frame::new()
                                         .fill(egui::Color32::WHITE)
-                                        .stroke(Stroke::new(1.0_f32, palette.border))
+                                        .stroke(Stroke::new(1.0_f32, palette.card_border))
                                         .show(ui, |ui| {
                                             ui.image((cached.texture.id(), display_size));
                                         });
@@ -279,12 +277,7 @@ impl PdfViewerState {
                     });
             }
             _ => {
-                Frame::new()
-                    .fill(palette.panel_bg)
-                    .stroke(Stroke::new(1.0_f32, palette.border))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
+                editorial_card(palette, Margin::same(12)).show(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("pdf_text_scroll")
                             .auto_shrink([false, false])

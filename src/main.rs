@@ -32,7 +32,8 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "SuratEntrier",
         options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            theme::configure_fonts(&cc.egui_ctx);
             let app = match capture_args {
                 Some((out_dir, pdf, xlsx)) => App::with_capture(out_dir, pdf, xlsx),
                 None => App::default(),

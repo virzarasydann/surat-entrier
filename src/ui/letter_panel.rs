@@ -4,9 +4,12 @@ use surat_core::linking::{format_as_ddmmyyyy, parse_date_str};
 use surat_core::model::Jenis;
 
 use crate::state::{AppStep, WorkspaceState};
-use crate::theme::Palette;
+use crate::theme::{bold_text, display_text, Palette};
 use crate::ui::pdf_viewer::PdfViewerState;
-use crate::ui::{primary_button, status_chip, validation_colors, Tone};
+use crate::ui::{
+    editorial_card, primary_button, secondary_button, section_heading, status_chip,
+    validation_colors, Tone,
+};
 
 /// Step 1 screen: batch upload PDF/DOCX letters, review extracted fields, edit before Step 2.
 pub fn show_step1(
@@ -15,26 +18,103 @@ pub fn show_step1(
     viewer: &mut PdfViewerState,
     palette: &Palette,
 ) {
-    // Action strip
-    ui.horizontal_wrapped(|ui| {
-        if primary_button(ui, palette, "Upload Surat (PDF / DOCX)", true).clicked() {
-            if let Some(files) = rfd::FileDialog::new()
-                .set_title("Pilih surat PDF atau DOCX (bisa lebih dari satu)")
-                .add_filter("Surat (PDF, DOCX)", &["pdf", "docx"])
-                .pick_files()
-            {
-                ws.upload_letters(&files);
-            }
-        }
+    if ws.letters.is_empty() {
+        // Editorial poster-inspired empty state: bold condensed vermilion display + clean 2-column rhythm.
+        ui.add_space(16.0_f32);
+        editorial_card(palette, Margin::same(32)).show(ui, |ui| {
+            ui.set_min_width((ui.available_width() - 64.0_f32).max(400.0_f32));
+            ui.columns(2, |cols| {
+                cols[0].vertical(|ui| {
+                    ui.label(display_text(
+                        "EKSTRAK SURAT OTOMATIS.",
+                        46.0_f32,
+                        palette.brand_title,
+                    ));
+                    ui.label(display_text(
+                        "REKAP EXCEL & WORD TANPA SALAH KETIK.",
+                        30.0_f32,
+                        palette.text_primary,
+                    ));
+                    ui.add_space(12.0_f32);
+                    ui.label(
+                        RichText::new(
+                            "Belum ada surat diunggah. Muat satu atau banyak file PDF/DOCX sekaligus untuk mengekstrak Nomor Surat, Hal, Jenis Surat, Tanggal Kegiatan, Acara, dan Yth/Kepada secara offline.",
+                        )
+                        .size(14.0_f32)
+                        .color(palette.text_secondary),
+                    );
+                    ui.add_space(20.0_f32);
+                    ui.horizontal_wrapped(|ui| {
+                        if primary_button(ui, palette, "Upload Surat (PDF / DOCX)", true).clicked()
+                        {
+                            if let Some(files) = rfd::FileDialog::new()
+                                .set_title("Pilih surat PDF atau DOCX (bisa lebih dari satu)")
+                                .add_filter("Surat (PDF, DOCX)", &["pdf", "docx"])
+                                .pick_files()
+                            {
+                                ws.upload_letters(&files);
+                            }
+                        }
+                        ui.add_space(6.0_f32);
+                        if secondary_button(ui, palette, "Buka Excel Existing di Step 2", true)
+                            .clicked()
+                        {
+                            ws.step = AppStep::Step2ExcelValidation;
+                        }
+                    });
+                });
 
-        let can_continue = !ws.letters.is_empty();
-        if ui
-            .add_enabled(
-                can_continue,
-                egui::Button::new("Lanjut ke Step 2: Excel & Validasi"),
-            )
-            .clicked()
-        {
+                cols[1].vertical(|ui| {
+                    Frame::new()
+                        .fill(palette.canvas_bg)
+                        .stroke(Stroke::new(1.0_f32, palette.card_border))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(22))
+                        .show(ui, |ui| {
+                            ui.set_min_width((ui.available_width() - 40.0_f32).max(200.0_f32));
+                            section_heading(ui, palette, "Alur Kerja Offline");
+                            ui.add_space(10.0_f32);
+                            for (num, title, desc) in [
+                                (
+                                    "01",
+                                    "Upload & Periksa Surat",
+                                    "Baca PDF/DOCX lokal, deteksi Jenis Surat, dan tampilkan pratinjau PDF di sebelah kanan.",
+                                ),
+                                (
+                                    "02",
+                                    "Validasi Berdampingan",
+                                    "Cocokkan baris Excel (layout dinamis) dengan PDF. Kolom kuning dan tanggal ambigu wajib dikonfirmasi.",
+                                ),
+                                (
+                                    "03",
+                                    "Catat Excel & Export Word",
+                                    "Simpan baris baru ke Excel (backup otomatis) dan buat tabel rekap Word 8 kolom siap cetak.",
+                                ),
+                            ] {
+                                ui.horizontal_top(|ui| {
+                                    ui.label(display_text(num, 22.0_f32, palette.brand_title));
+                                    ui.add_space(8.0_f32);
+                                    ui.vertical(|ui| {
+                                        ui.label(bold_text(title, 13.0_f32, palette.text_primary));
+                                        ui.label(
+                                            RichText::new(desc)
+                                                .small()
+                                                .color(palette.text_secondary),
+                                        );
+                                    });
+                                });
+                                ui.add_space(10.0_f32);
+                            }
+                        });
+                });
+            });
+        });
+        return;
+    }
+
+    // Action strip when letters are loaded (top-right header holds the primary "+ UPLOAD SURAT" CTA)
+    ui.horizontal_wrapped(|ui| {
+        if secondary_button(ui, palette, "Lanjut ke Step 2: Excel & Validasi", true).clicked() {
             if ws.letters_dirty || ws.table_rows.is_empty() {
                 ws.rebuild_table_rows();
             }
@@ -42,40 +122,16 @@ pub fn show_step1(
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!("{} surat dimuat", ws.letters.len()))
-                    .color(palette.text_secondary),
+            status_chip(
+                ui,
+                palette,
+                Tone::Neutral,
+                &format!("{} SURAT DIMUAT", ws.letters.len()),
             );
         });
     });
 
-    ui.add_space(8.0_f32);
-
-    if ws.letters.is_empty() {
-        Frame::new()
-            .fill(palette.panel_bg)
-            .stroke(Stroke::new(1.0_f32, palette.border))
-            .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::same(24))
-            .show(ui, |ui| {
-                ui.heading("Belum ada surat yang di-upload");
-                ui.add_space(6.0_f32);
-                ui.label(
-                    RichText::new(
-                        "Klik \"Upload Surat (PDF / DOCX)\" untuk memuat satu atau banyak surat sekaligus. Setiap surat akan diekstrak Nomor, Hal, Jenis Surat, Tanggal Kegiatan, Acara, dan Yth/Kepada secara lokal tanpa koneksi internet.",
-                    )
-                    .color(palette.text_secondary),
-                );
-                ui.add_space(12.0_f32);
-                if ui
-                    .button("Atau langsung buka Excel existing di Step 2")
-                    .clicked()
-                {
-                    ws.step = AppStep::Step2ExcelValidation;
-                }
-            });
-        return;
-    }
+    ui.add_space(10.0_f32);
 
     let available_w = ui.available_width();
     let left_w = (available_w * 0.48_f32).clamp(360.0_f32, 620.0_f32);
@@ -86,18 +142,13 @@ pub fn show_step1(
             egui::vec2(left_w, ui.available_height()),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                ui.label(RichText::new("Daftar Surat").strong());
+                section_heading(ui, palette, "Daftar Surat");
                 ui.add_space(4.0_f32);
 
                 let mut to_select: Option<usize> = None;
                 let mut to_remove: Option<usize> = None;
 
-                Frame::new()
-                    .fill(palette.panel_bg)
-                    .stroke(Stroke::new(1.0_f32, palette.border))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::same(6))
-                    .show(ui, |ui| {
+                editorial_card(palette, Margin::same(8)).show(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("step1_letter_list")
                             .max_height(140.0_f32)
@@ -195,33 +246,26 @@ fn show_step1_editor(
     palette: &Palette,
 ) -> bool {
     let mut changed = false;
-    ui.label(RichText::new("Hasil Ekstraksi (periksa & koreksi)").strong());
+    section_heading(ui, palette, "Hasil Ekstraksi (Periksa & Koreksi)");
     ui.add_space(4.0_f32);
 
     if item.text_empty_warning {
         Frame::new()
             .fill(palette.red_bg)
-            .stroke(Stroke::new(1.0_f32, palette.red_border))
-            .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::same(8))
+            .stroke(Stroke::new(1.5_f32, palette.red_border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(10))
             .show(ui, |ui| {
-                ui.label(
-                    RichText::new(
-                        "Peringatan: PDF ini tidak memiliki text layer (kemungkinan hasil scan). Isi field secara manual dengan membaca halaman PDF di sebelah kanan.",
-                    )
-                    .color(palette.red_text)
-                    .strong(),
-                );
+                ui.label(bold_text(
+                    "Peringatan: PDF ini tidak memiliki text layer (kemungkinan hasil scan). Isi field secara manual dengan membaca halaman PDF di sebelah kanan.",
+                    12.5_f32,
+                    palette.red_text,
+                ));
             });
         ui.add_space(6.0_f32);
     }
 
-    Frame::new()
-        .fill(palette.panel_bg)
-        .stroke(Stroke::new(1.0_f32, palette.border))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
+    editorial_card(palette, Margin::same(12)).show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("step1_field_editor")
                 .auto_shrink([false, false])
@@ -393,8 +437,9 @@ pub fn show_step2_right_pane(
     palette: &Palette,
 ) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Panel Surat & Penampil PDF").strong());
-        if ui.small_button("+ Upload Surat").clicked() {
+        section_heading(ui, palette, "Panel Surat & Penampil PDF");
+        ui.add_space(6.0_f32);
+        if ui.small_button("+ Tambah Surat").clicked() {
             if let Some(files) = rfd::FileDialog::new()
                 .set_title("Tambah surat PDF atau DOCX")
                 .add_filter("Surat (PDF, DOCX)", &["pdf", "docx"])
@@ -422,14 +467,10 @@ pub fn show_step2_right_pane(
             .and_then(|i| ws.table_rows.get(i))
             .and_then(|r| r.linked_letter_index);
 
-        Frame::new()
-            .fill(palette.panel_bg)
-            .stroke(Stroke::new(1.0_f32, palette.border))
-            .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::same(6))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("step2_pdf_list")
+        editorial_card(palette, Margin::same(8)).show(ui, |ui| {
+            ui.set_min_width((ui.available_width() - 16.0_f32).max(200.0_f32));
+            egui::ScrollArea::vertical()
+                .id_salt("step2_pdf_list")
                     .max_height(96.0_f32)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
@@ -488,19 +529,14 @@ pub fn show_step2_right_pane(
             let paired_letter = row
                 .linked_letter_index
                 .and_then(|li| ws.letters.get(li));
-            Frame::new()
-                .fill(palette.panel_bg)
-                .stroke(Stroke::new(1.0_f32, palette.border))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::same(8))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new("Bandingkan 3 Field Validasi (PDF vs Excel)")
-                            .small()
-                            .strong()
-                            .color(palette.text_secondary),
-                    );
-                    ui.add_space(4.0_f32);
+            editorial_card(palette, Margin::same(10)).show(ui, |ui| {
+                ui.set_min_width((ui.available_width() - 20.0_f32).max(200.0_f32));
+                ui.label(bold_text(
+                    "BANDINGKAN 3 FIELD VALIDASI (PDF VS EXCEL)",
+                    11.5_f32,
+                    palette.brand_title,
+                ));
+                ui.add_space(4.0_f32);
                     ui.horizontal_wrapped(|ui| {
                         let pdf_jenis = paired_letter
                             .map(|u| match &u.letter.jenis {
