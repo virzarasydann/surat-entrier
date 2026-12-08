@@ -251,14 +251,27 @@ pub fn parse_date_str(input: &str) -> Option<NaiveDate> {
         return None;
     }
 
-    // DD/MM/YYYY or DD-MM-YYYY
+    // YYYY-MM-DD / YYYY/MM/DD (ISO) or DD/MM/YYYY / DD-MM-YYYY
     for sep in ['/', '-'] {
         let parts: Vec<&str> = s.split(sep).collect();
         if parts.len() == 3 {
-            if let (Ok(d), Ok(m), Ok(y)) = (
-                parts[0].trim().parse::<u32>(),
-                parts[1].trim().parse::<u32>(),
-                parts[2].trim().parse::<i32>(),
+            let p0 = parts[0].trim();
+            let p1 = parts[1].trim();
+            let p2 = parts[2].trim();
+            if p0.len() == 4 {
+                if let (Ok(y), Ok(m), Ok(d)) = (
+                    p0.parse::<i32>(),
+                    p1.parse::<u32>(),
+                    p2.parse::<u32>(),
+                ) {
+                    if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
+                        return Some(date);
+                    }
+                }
+            } else if let (Ok(d), Ok(m), Ok(y)) = (
+                p0.parse::<u32>(),
+                p1.parse::<u32>(),
+                p2.parse::<i32>(),
             ) {
                 if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
                     return Some(date);

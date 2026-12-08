@@ -10,7 +10,7 @@ use quick_xml::{Reader as XmlReader, XmlVersion};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::linking::parse_indonesian_month;
+use crate::linking::{parse_date_str, parse_indonesian_month};
 use crate::model::{CoreError, NewRow, Result, Row};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -26,10 +26,11 @@ pub fn next_no(rows_in_month: &[Row]) -> u32 {
 }
 
 /// Safely appends a new row to an existing `.xlsx` workbook:
-/// 1. Creates a timestamped backup `<stem>.bak-<timestamp>.xlsx` beside the original.
-/// 2. Modifies only the target worksheet XML (untouched sheets, drawings, styles, and
-///    sharedStrings are raw-copied byte-for-byte).
-/// 3. Writes to a temporary file in the same directory and atomically renames over `path`.
+/// 1. Validates the target sheet has recognized register columns (never corrupts non-register sheets).
+/// 2. Creates a timestamped backup `<stem>.bak-<timestamp>.xlsx` beside the original.
+/// 3. Modifies only the target worksheet XML dynamically based on its detected header row & columns
+///    (untouched sheets, drawings, styles, and sharedStrings are raw-copied byte-for-byte).
+/// 4. Writes to a temporary file in the same directory and atomically renames over `path`.
 pub fn append_row(path: &Path, sheet_name: &str, row: &NewRow) -> Result<()> {
     if !path.exists() {
         return Err(CoreError::ExcelWrite(format!(
@@ -37,8 +38,6 @@ pub fn append_row(path: &Path, sheet_name: &str, row: &NewRow) -> Result<()> {
             path.display()
         )));
     }
-
-    let _backup_path = create_backup(path)?;
 
     let src_file = File::open(path)?;
     let mut src_zip =
@@ -54,7 +53,9 @@ pub fn append_row(path: &Path, sheet_name: &str, row: &NewRow) -> Result<()> {
         .map_err(|e| CoreError::ExcelWrite(e.to_string()))?
         .read_to_string(&mut sheet_xml)?;
 
+    // Validate & transform BEFORE creating backup / writing anything to disk.
     let updated_sheet_xml = insert_row_into_sheet_xml(&sheet_xml, &shared_strings, row)?;
+    let _backup_path = create_backup(path)?;
 
     let tmp_path = temp_sibling_path(path)?;
     {
@@ -88,7 +89,8 @@ pub fn append_row(path: &Path, sheet_name: &str, row: &NewRow) -> Result<()> {
 }
 
 /// Creates a brand-new `.xlsx` register with the same structure as `SURAT MASUK`:
-/// title row 1, merged header rows 4–5, columns A..G, data starting at row 6.
+/// title row 1, merged header rows 4-5, columns A..G, data starting at row 6.
+/// Input rows are sorted chronologically by date/month so interleaved months never fragment.
 pub fn create_new_register(path: &Path, sheet_name: &str, rows: &[NewRow]) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -225,6 +227,149 @@ struct MonthGroup {
     end_row: u32,
 }
 
+/// 1-based column indices dynamically mapped from the target sheet's header row.
+#[derive(Debug, Clone, Default)]
+struct WriteColMap {
+    bulan: Option<u32>,
+    tanggal: Option<u32>,
+    no: Option<u32>,
+    jenis: Option<u32>,
+    nama_kegiatan: Option<u32>,
+    pengirim: Option<u32>,
+    file_surat: Option<u32>,
+}
+
+impl WriteColMap {
+    fn data_cols(&self) -> Vec<u32> {
+        [
+            self.tanggal,
+            self.no,
+            self.jenis,
+            self.nama_kegiatan,
+            self.pengirim,
+            self.file_surat,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    fn writable_field_count(&self) -> usize {
+        [
+            self.tanggal.is_some(),
+            self.jenis.is_some(),
+            self.nama_kegiatan.is_some(),
+            self.pengirim.is_some(),
+            self.file_surat.is_some(),
+        ]
+        .into_iter()
+        .filter(|&b| b)
+        .count()
+    }
+}
+
+fn detect_write_header(parsed_rows: &BTreeMap<u32, ParsedRow>) -> Result<(u32, WriteColMap)> {
+    let mut best_row: Option<u32> = None;
+    let mut best_score = 0usize;
+
+    for (&r_num, pr) in parsed_rows.range(1..=15) {
+        let mut score = 0usize;
+        let mut seen = [false; 7];
+        for c in pr.cells.values() {
+            let h = c.text_value.trim().to_lowercase();
+            if h.is_empty() || h.len() > 40 {
+                continue;
+            }
+            if !seen[0] && h == "bulan" {
+                seen[0] = true;
+                score += 1;
+            } else if !seen[1] && (h.contains("tanggal") || h == "tgl" || h.starts_with("tgl ")) {
+                seen[1] = true;
+                score += 2;
+            } else if !seen[2] && (h == "no" || h == "no." || h == "nomor") {
+                seen[2] = true;
+                score += 1;
+            } else if !seen[3] && (h.contains("jenis") || h == "hal" || h == "perihal") {
+                seen[3] = true;
+                score += 2;
+            } else if !seen[4]
+                && (h.contains("nama kegiatan") || h == "kegiatan" || h == "acara" || h.contains("uraian"))
+            {
+                seen[4] = true;
+                score += 2;
+            } else if !seen[5]
+                && (h.contains("pengirim") || h.contains("instansi") || h.contains("pengaju") || h.contains("asal"))
+            {
+                seen[5] = true;
+                score += 2;
+            } else if !seen[6] && (h.contains("file") || h.contains("berkas")) {
+                seen[6] = true;
+                score += 2;
+            }
+        }
+        if score > best_score {
+            best_score = score;
+            best_row = Some(r_num);
+        }
+    }
+
+    let header_row = best_row.ok_or_else(|| {
+        CoreError::ExcelWrite("Sheet tidak memiliki baris header register surat.".to_string())
+    })?;
+
+    // Collect headers from header_row, merging short vertically-merged labels from header_row - 1 (e.g. A4="Bulan").
+    let mut headers: BTreeMap<u32, String> = BTreeMap::new();
+    if let Some(pr) = parsed_rows.get(&header_row) {
+        for (&col, c) in &pr.cells {
+            let t = c.text_value.trim();
+            if !t.is_empty() {
+                headers.insert(col, t.to_lowercase());
+            }
+        }
+    }
+    if header_row > 1 {
+        if let Some(prev) = parsed_rows.get(&(header_row - 1)) {
+            for (&col, c) in &prev.cells {
+                if !headers.contains_key(&col) {
+                    let t = c.text_value.trim();
+                    if !t.is_empty() && t.len() <= 24 {
+                        headers.insert(col, t.to_lowercase());
+                    }
+                }
+            }
+        }
+    }
+
+    let find = |pred: fn(&str) -> bool| -> Option<u32> {
+        headers.iter().find_map(|(&col, h)| if pred(h) { Some(col) } else { None })
+    };
+
+    let resmi_file = find(|h| h.contains("resmi") && h.contains("file"));
+    let draft_file = find(|h| h.contains("draft") && h.contains("file"));
+    let generic_file = find(|h| h.contains("file surat") || h == "file" || h.contains("berkas"));
+
+    let map = WriteColMap {
+        bulan: find(|h| h == "bulan"),
+        tanggal: find(|h| h.contains("tanggal") || h == "tgl" || h.starts_with("tgl ")),
+        no: find(|h| h == "no" || h == "no." || h == "nomor"),
+        jenis: find(|h| h.contains("jenis") || h == "hal" || h == "perihal"),
+        nama_kegiatan: find(|h| {
+            h.contains("nama kegiatan") || h == "kegiatan" || h == "acara" || h.contains("uraian")
+        }),
+        pengirim: find(|h| h.contains("pengirim") || h.contains("instansi") || h.contains("asal"))
+            .or_else(|| find(|h| h.contains("pengaju"))),
+        file_surat: resmi_file.or(generic_file).or(draft_file),
+    };
+
+    if map.writable_field_count() < 2 {
+        return Err(CoreError::ExcelWrite(
+            "Sheet tidak memiliki kolom register surat yang dikenali untuk pencatatan.".to_string(),
+        ));
+    }
+
+    Ok((header_row, map))
+}
+
 fn insert_row_into_sheet_xml(
     xml: &str,
     shared_strings: &[String],
@@ -232,17 +377,58 @@ fn insert_row_into_sheet_xml(
 ) -> Result<String> {
     let parsed_rows = parse_sheet_rows(xml, shared_strings)?;
     let merges = parse_merge_cells(xml);
+    let (header_row, col_map) = detect_write_header(&parsed_rows)?;
+    let data_start = header_row + 1;
+    let data_cols = col_map.data_cols();
 
+    let max_data_row = parsed_rows
+        .values()
+        .filter(|r| {
+            r.row_num >= data_start
+                && data_cols.iter().any(|col| {
+                    r.cells
+                        .get(col)
+                        .map(|c| !c.text_value.trim().is_empty())
+                        .unwrap_or(false)
+                })
+        })
+        .map(|r| r.row_num)
+        .max()
+        .unwrap_or(header_row);
+
+    // Branch 1: Generic sheet without a `Bulan` column -> append directly after last data row.
+    let Some(bulan_col) = col_map.bulan else {
+        let mut max_no: u32 = 0;
+        if let Some(no_col) = col_map.no {
+            for r in parsed_rows.values().filter(|r| r.row_num >= data_start) {
+                if let Some(n) = r.cells.get(&no_col).and_then(|c| c.numeric_value) {
+                    max_no = max_no.max(n);
+                }
+            }
+        }
+        let append_at = max_data_row + 1;
+        let styles = extract_row_styles(&parsed_rows, max_data_row, Some(max_data_row), &col_map);
+        return write_row_cells_in_xml(
+            xml,
+            append_at,
+            &col_map,
+            None,
+            max_no + 1,
+            new_row,
+            &styles,
+        );
+    };
+
+    // Branch 2: Sheet with a `Bulan` column -> detect existing month groups and their merged spans.
     let target_month = parse_indonesian_month(&new_row.bulan);
     let target_label_lower = new_row.bulan.trim().to_lowercase();
 
-    // Identify month groups starting at row >= 6 via non-empty col A values.
     let mut month_starts: Vec<(u32, String)> = parsed_rows
         .values()
-        .filter(|r| r.row_num >= 6)
+        .filter(|r| r.row_num >= data_start)
         .filter_map(|r| {
             r.cells
-                .get(&1)
+                .get(&bulan_col)
                 .map(|c| c.text_value.trim())
                 .filter(|s| !s.is_empty())
                 .map(|s| (r.row_num, s.to_string()))
@@ -253,20 +439,27 @@ fn insert_row_into_sheet_xml(
     let max_occupied_row = parsed_rows
         .values()
         .filter(|r| {
-            r.row_num >= 6
-                && r.cells
-                    .iter()
-                    .any(|(&col, c)| (1..=7).contains(&col) && !c.text_value.trim().is_empty())
+            r.row_num >= data_start
+                && (data_cols.iter().any(|col| {
+                    r.cells
+                        .get(col)
+                        .map(|c| !c.text_value.trim().is_empty())
+                        .unwrap_or(false)
+                }) || r
+                    .cells
+                    .get(&bulan_col)
+                    .map(|c| !c.text_value.trim().is_empty())
+                    .unwrap_or(false))
         })
         .map(|r| r.row_num)
         .max()
-        .unwrap_or(5);
+        .unwrap_or(header_row);
 
     let mut groups: Vec<MonthGroup> = Vec::new();
     for (idx, (start_row, label)) in month_starts.iter().enumerate() {
         let merged_end = merges
             .iter()
-            .find(|m| m.start_col == 1 && m.end_col == 1 && m.start_row == *start_row)
+            .find(|m| m.start_col == bulan_col && m.end_col == bulan_col && m.start_row == *start_row)
             .map(|m| m.end_row);
         let next_start = month_starts.get(idx + 1).map(|(r, _)| r.saturating_sub(1));
         let end_row = merged_end
@@ -290,26 +483,28 @@ fn insert_row_into_sheet_xml(
 
     match matched_group {
         Some(group) => {
-            // Compute next_no from existing numeric No values (col C = 3) in this group.
             let mut max_no: u32 = 0;
             let mut last_data_row: Option<u32> = None;
             for r_num in group.start_row..=group.end_row {
                 if let Some(pr) = parsed_rows.get(&r_num) {
-                    let has_data = pr
-                        .cells
-                        .iter()
-                        .any(|(&col, c)| (2..=7).contains(&col) && !c.text_value.trim().is_empty());
+                    let has_data = data_cols.iter().any(|col| {
+                        pr.cells
+                            .get(col)
+                            .map(|c| !c.text_value.trim().is_empty())
+                            .unwrap_or(false)
+                    });
                     if has_data {
                         last_data_row = Some(r_num);
-                        if let Some(n) = pr.cells.get(&3).and_then(|c| c.numeric_value) {
-                            max_no = max_no.max(n);
+                        if let Some(no_col) = col_map.no {
+                            if let Some(n) = pr.cells.get(&no_col).and_then(|c| c.numeric_value) {
+                                max_no = max_no.max(n);
+                            }
                         }
                     }
                 }
             }
             let assigned_no = max_no + 1;
 
-            // Check if there is a free slot already inside the month group's merge block.
             let candidate_slot = match last_data_row {
                 None => Some(group.start_row),
                 Some(last) if last < group.end_row => Some(last + 1),
@@ -317,23 +512,26 @@ fn insert_row_into_sheet_xml(
             };
 
             if let Some(slot_row) = candidate_slot {
-                let styles = extract_row_styles(&parsed_rows, slot_row, last_data_row);
-                fill_existing_or_new_row_in_xml(
+                let styles = extract_row_styles(&parsed_rows, slot_row, last_data_row, &col_map);
+                write_row_cells_in_xml(
                     xml,
                     slot_row,
+                    &col_map,
                     None,
                     assigned_no,
                     new_row,
                     &styles,
                 )
             } else {
-                // Group is full: insert a new row directly after group.end_row, shifting rows & merges.
                 let insert_at = group.end_row + 1;
-                let styles = extract_row_styles(&parsed_rows, group.end_row, Some(group.end_row));
-                let shifted = shift_rows_and_merges_down(xml, insert_at, Some(group.start_row))?;
-                fill_existing_or_new_row_in_xml(
+                let styles =
+                    extract_row_styles(&parsed_rows, group.end_row, Some(group.end_row), &col_map);
+                let shifted =
+                    shift_rows_and_merges_down(xml, insert_at, Some((bulan_col, group.start_row)))?;
+                write_row_cells_in_xml(
                     &shifted,
                     insert_at,
+                    &col_map,
                     None,
                     assigned_no,
                     new_row,
@@ -342,17 +540,44 @@ fn insert_row_into_sheet_xml(
             }
         }
         None => {
-            // New month group not present yet: append after the last occupied row.
-            let append_at = max_occupied_row + 1;
-            let styles = extract_row_styles(&parsed_rows, max_occupied_row, Some(max_occupied_row));
-            fill_existing_or_new_row_in_xml(
-                xml,
-                append_at,
-                Some(new_row.bulan.as_str()),
-                1,
-                new_row,
-                &styles,
-            )
+            // New month not present yet: NEVER write inside another month's merged span.
+            // If a chronologically later group exists (e.g. JULY at row 41 for JUNI), insert
+            // right before that group and shift rows/merges/hyperlinks down.
+            let later_group = target_month.and_then(|tm| {
+                groups
+                    .iter()
+                    .find(|g| g.canonical_month.map(|gm| gm > tm).unwrap_or(false))
+            });
+
+            if let Some(next_g) = later_group {
+                let insert_at = next_g.start_row;
+                let style_src = next_g.start_row.saturating_sub(1).max(data_start);
+                let styles = extract_row_styles(&parsed_rows, style_src, Some(next_g.start_row), &col_map);
+                let shifted = shift_rows_and_merges_down(xml, insert_at, None)?;
+                write_row_cells_in_xml(
+                    &shifted,
+                    insert_at,
+                    &col_map,
+                    Some(new_row.bulan.as_str()),
+                    1,
+                    new_row,
+                    &styles,
+                )
+            } else {
+                let max_group_end = groups.iter().map(|g| g.end_row).max().unwrap_or(header_row);
+                let append_at = max_occupied_row.max(max_group_end) + 1;
+                let style_src = max_occupied_row.max(data_start);
+                let styles = extract_row_styles(&parsed_rows, style_src, Some(max_data_row), &col_map);
+                write_row_cells_in_xml(
+                    xml,
+                    append_at,
+                    &col_map,
+                    Some(new_row.bulan.as_str()),
+                    1,
+                    new_row,
+                    &styles,
+                )
+            }
         }
     }
 }
@@ -361,9 +586,19 @@ fn extract_row_styles(
     rows: &BTreeMap<u32, ParsedRow>,
     primary_row: u32,
     fallback_row: Option<u32>,
+    col_map: &WriteColMap,
 ) -> HashMap<u32, String> {
     let mut map = HashMap::new();
-    for col in 1..=7 {
+    let cols = [
+        col_map.bulan,
+        col_map.tanggal,
+        col_map.no,
+        col_map.jenis,
+        col_map.nama_kegiatan,
+        col_map.pengirim,
+        col_map.file_surat,
+    ];
+    for col in cols.into_iter().flatten() {
         let style = rows
             .get(&primary_row)
             .and_then(|r| r.cells.get(&col))
@@ -381,26 +616,109 @@ fn extract_row_styles(
     map
 }
 
-fn fill_existing_or_new_row_in_xml(
+fn build_dynamic_cells_map(
+    row_num: u32,
+    col_map: &WriteColMap,
+    month_label: Option<&str>,
+    no_val: u32,
+    new_row: &NewRow,
+    styles: &HashMap<u32, String>,
+) -> BTreeMap<u32, String> {
+    let mut cells = BTreeMap::new();
+    if let (Some(col), Some(bulan)) = (col_map.bulan, month_label) {
+        cells.insert(
+            col,
+            inline_str_cell(&col_to_letters(col), row_num, styles.get(&col).map(String::as_str), bulan),
+        );
+    }
+    if let Some(col) = col_map.tanggal {
+        cells.insert(
+            col,
+            inline_str_cell(
+                &col_to_letters(col),
+                row_num,
+                styles.get(&col).map(String::as_str),
+                &new_row.tanggal_masuk_text,
+            ),
+        );
+    }
+    if let Some(col) = col_map.no {
+        cells.insert(
+            col,
+            number_cell(&col_to_letters(col), row_num, styles.get(&col).map(String::as_str), no_val),
+        );
+    }
+    if let Some(col) = col_map.jenis {
+        cells.insert(
+            col,
+            inline_str_cell(
+                &col_to_letters(col),
+                row_num,
+                styles.get(&col).map(String::as_str),
+                &new_row.jenis,
+            ),
+        );
+    }
+    if let Some(col) = col_map.nama_kegiatan {
+        cells.insert(
+            col,
+            inline_str_cell(
+                &col_to_letters(col),
+                row_num,
+                styles.get(&col).map(String::as_str),
+                &new_row.nama_kegiatan,
+            ),
+        );
+    }
+    if let Some(col) = col_map.pengirim {
+        cells.insert(
+            col,
+            inline_str_cell(
+                &col_to_letters(col),
+                row_num,
+                styles.get(&col).map(String::as_str),
+                &new_row.pengirim,
+            ),
+        );
+    }
+    if let Some(col) = col_map.file_surat {
+        cells.insert(
+            col,
+            inline_str_cell(
+                &col_to_letters(col),
+                row_num,
+                styles.get(&col).map(String::as_str),
+                &new_row.file_surat,
+            ),
+        );
+    }
+    cells
+}
+
+fn write_row_cells_in_xml(
     xml: &str,
     target_row: u32,
+    col_map: &WriteColMap,
     month_label_to_write: Option<&str>,
     no_val: u32,
     new_row: &NewRow,
     styles: &HashMap<u32, String>,
 ) -> Result<String> {
-    let new_cells = build_row_cells_xml(target_row, month_label_to_write, no_val, new_row, styles);
+    let new_cells_map =
+        build_dynamic_cells_map(target_row, col_map, month_label_to_write, no_val, new_row, styles);
 
-    // Try replacing cells B..G (and A if writing a new month label) inside an existing `<row r="target_row">`.
     if let Some((row_start, row_end, is_self_closing, open_tag)) = find_row_span(xml, target_row) {
-        let replacement = if is_self_closing {
-            let trimmed_open = open_tag.trim_end_matches("/>");
-            format!("{trimmed_open}>{new_cells}</row>")
+        let merged_inner = if is_self_closing {
+            new_cells_map.values().cloned().collect::<String>()
         } else {
             let inner = &xml[row_start + open_tag.len()..row_end - "</row>".len()];
-            let (kept_before, kept_after) =
-                split_existing_row_cells(inner, month_label_to_write.is_some());
-            format!("{open_tag}{kept_before}{new_cells}{kept_after}</row>")
+            merge_row_cells_in_order(inner, &new_cells_map)
+        };
+        let replacement = if is_self_closing {
+            let trimmed_open = open_tag.trim_end_matches("/>");
+            format!("{trimmed_open}>{merged_inner}</row>")
+        } else {
+            format!("{open_tag}{merged_inner}</row>")
         };
         let mut out = String::with_capacity(xml.len() + replacement.len());
         out.push_str(&xml[..row_start]);
@@ -409,8 +727,8 @@ fn fill_existing_or_new_row_in_xml(
         return Ok(out);
     }
 
-    // Row element did not exist: insert `<row r="target_row">...</row>` in sorted row order inside `<sheetData>`.
-    let row_xml = format!(r#"<row r="{target_row}">{new_cells}</row>"#);
+    let cells_xml: String = new_cells_map.values().cloned().collect();
+    let row_xml = format!(r#"<row r="{target_row}">{cells_xml}</row>"#);
     if let Some(pos) = find_row_insert_position(xml, target_row) {
         let mut out = String::with_capacity(xml.len() + row_xml.len());
         out.push_str(&xml[..pos]);
@@ -424,59 +742,40 @@ fn fill_existing_or_new_row_in_xml(
     ))
 }
 
-fn build_row_cells_xml(
-    row_num: u32,
-    month_label: Option<&str>,
-    no_val: u32,
-    new_row: &NewRow,
-    styles: &HashMap<u32, String>,
-) -> String {
-    let mut out = String::new();
-    if let Some(bulan) = month_label {
-        out.push_str(&inline_str_cell(
-            "A",
-            row_num,
-            styles.get(&1).map(String::as_str),
-            bulan,
-        ));
+/// Merges existing cells inside a `<row>` with newly written cells in strict ascending column order,
+/// preserving untouched columns (such as column A month label, column E Tujuan on SURAT KELUAR, or H..M).
+fn merge_row_cells_in_order(inner: &str, updates: &BTreeMap<u32, String>) -> String {
+    let mut combined: BTreeMap<u32, String> = BTreeMap::new();
+    let mut cursor = 0usize;
+
+    while let Some(rel) = inner[cursor..].find("<c ") {
+        let start = cursor + rel;
+        let Some(tag_end_rel) = inner[start..].find('>') else {
+            break;
+        };
+        let open_end = start + tag_end_rel + 1;
+        let self_closing = inner[start..open_end].ends_with("/>");
+        let cell_end = if self_closing {
+            open_end
+        } else {
+            match inner[open_end..].find("</c>") {
+                Some(p) => open_end + p + "</c>".len(),
+                None => inner.len(),
+            }
+        };
+
+        let open_tag = &inner[start..open_end];
+        if let Some((_, col_idx)) = extract_attr(open_tag, "r").and_then(|r| parse_a1(&r)) {
+            combined.insert(col_idx, inner[start..cell_end].to_string());
+        }
+        cursor = cell_end;
     }
-    out.push_str(&inline_str_cell(
-        "B",
-        row_num,
-        styles.get(&2).map(String::as_str),
-        &new_row.tanggal_masuk_text,
-    ));
-    out.push_str(&number_cell(
-        "C",
-        row_num,
-        styles.get(&3).map(String::as_str),
-        no_val,
-    ));
-    out.push_str(&inline_str_cell(
-        "D",
-        row_num,
-        styles.get(&4).map(String::as_str),
-        &new_row.jenis,
-    ));
-    out.push_str(&inline_str_cell(
-        "E",
-        row_num,
-        styles.get(&5).map(String::as_str),
-        &new_row.nama_kegiatan,
-    ));
-    out.push_str(&inline_str_cell(
-        "F",
-        row_num,
-        styles.get(&6).map(String::as_str),
-        &new_row.pengirim,
-    ));
-    out.push_str(&inline_str_cell(
-        "G",
-        row_num,
-        styles.get(&7).map(String::as_str),
-        &new_row.file_surat,
-    ));
-    out
+
+    for (&col, cell_xml) in updates {
+        combined.insert(col, cell_xml.clone());
+    }
+
+    combined.into_values().collect()
 }
 
 fn inline_str_cell(col: &str, row: u32, style: Option<&str>, text: &str) -> String {
@@ -497,62 +796,16 @@ fn number_cell(col: &str, row: u32, style: Option<&str>, val: u32) -> String {
     format!(r#"<c r="{col}{row}"{s_attr}><v>{val}</v></c>"#)
 }
 
-/// Splits existing cells inside a `<row>` into columns before B..G (e.g. col A when kept)
-/// and columns after G (e.g. col H..M), so emitted cells remain in strict ascending column order.
-fn split_existing_row_cells(inner: &str, replace_col_a: bool) -> (String, String) {
-    let mut before = String::new();
-    let mut after = String::new();
-    let mut cursor = 0usize;
-
-    while let Some(rel) = inner[cursor..].find("<c ") {
-        let start = cursor + rel;
-
-        let tag_end_rel = match inner[start..].find('>') {
-            Some(p) => p,
-            None => {
-                after.push_str(&inner[start..]);
-                return (before, after);
-            }
-        };
-        let open_end = start + tag_end_rel + 1;
-        let self_closing = inner[start..open_end].ends_with("/>");
-        let cell_end = if self_closing {
-            open_end
-        } else {
-            match inner[open_end..].find("</c>") {
-                Some(p) => open_end + p + "</c>".len(),
-                None => inner.len(),
-            }
-        };
-
-        let open_tag = &inner[start..open_end];
-        let col_idx = extract_attr(open_tag, "r")
-            .and_then(|r| parse_a1(&r))
-            .map(|(_, c)| c)
-            .unwrap_or(0);
-
-        if col_idx == 1 {
-            if !replace_col_a {
-                before.push_str(&inner[start..cell_end]);
-            }
-        } else if col_idx > 7 {
-            after.push_str(&inner[start..cell_end]);
-        }
-        cursor = cell_end;
-    }
-
-    (before, after)
-}
-
 /// Shifts all `<row r="R">` with `R >= insert_at` down by 1 (updating cell `r` references),
-/// and updates `<mergeCells>` ranges accordingly (expanding any column-A merge starting at `expand_group_start`).
+/// updates `<mergeCells>`, and updates `<hyperlinks>` refs on shifted rows.
 fn shift_rows_and_merges_down(
     xml: &str,
     insert_at: u32,
-    expand_group_start: Option<u32>,
+    expand_group: Option<(u32, u32)>,
 ) -> Result<String> {
     let mut shifted = shift_sheet_data_rows(xml, insert_at);
-    shifted = shift_merge_cells(&shifted, insert_at, expand_group_start);
+    shifted = shift_merge_cells(&shifted, insert_at, expand_group);
+    shifted = shift_hyperlinks(&shifted, insert_at);
     Ok(shifted)
 }
 
@@ -615,8 +868,7 @@ fn increment_row_chunk(chunk: &str, old_row: u32) -> String {
     let old_r_attr = format!(r#"r="{old_row}""#);
     let new_r_attr = format!(r#"r="{new_row}""#);
 
-    // Replace the row's own r="<old_row>" once, then update all `<c r="<COL><old_row>"` references.
-    let mut out = chunk.replacen(&old_r_attr, &new_r_attr, 1);
+    let out = chunk.replacen(&old_r_attr, &new_r_attr, 1);
     let mut rebuilt = String::with_capacity(out.len() + 32);
     let mut cursor = 0usize;
     while let Some(rel) = out[cursor..].find("<c ") {
@@ -644,11 +896,10 @@ fn increment_row_chunk(chunk: &str, old_row: u32) -> String {
         cursor = open_end;
     }
     rebuilt.push_str(&out[cursor..]);
-    out = rebuilt;
-    out
+    rebuilt
 }
 
-fn shift_merge_cells(xml: &str, insert_at: u32, expand_group_start: Option<u32>) -> String {
+fn shift_merge_cells(xml: &str, insert_at: u32, expand_group: Option<(u32, u32)>) -> String {
     let Some(mc_start) = xml.find("<mergeCells") else {
         return xml.to_string();
     };
@@ -672,12 +923,19 @@ fn shift_merge_cells(xml: &str, insert_at: u32, expand_group_start: Option<u32>)
         let tag = &mc[start..tag_end];
         if let Some(ref_val) = extract_attr(tag, "ref") {
             if let Some(mut mr) = MergeRange::parse(&ref_val) {
-                if Some(mr.start_row) == expand_group_start
-                    && mr.start_col == 1
-                    && mr.end_col == 1
-                    && mr.end_row + 1 == insert_at
-                {
-                    mr.end_row += 1;
+                if let Some((b_col, g_start)) = expand_group {
+                    if mr.start_row == g_start
+                        && mr.start_col == b_col
+                        && mr.end_col == b_col
+                        && mr.end_row + 1 == insert_at
+                    {
+                        mr.end_row += 1;
+                    } else if mr.start_row >= insert_at {
+                        mr.start_row += 1;
+                        mr.end_row += 1;
+                    } else if mr.end_row >= insert_at {
+                        mr.end_row += 1;
+                    }
                 } else if mr.start_row >= insert_at {
                     mr.start_row += 1;
                     mr.end_row += 1;
@@ -700,6 +958,67 @@ fn shift_merge_cells(xml: &str, insert_at: u32, expand_group_start: Option<u32>)
     out.push_str(&xml[..mc_start]);
     out.push_str(&updated);
     out.push_str(&xml[mc_end..]);
+    out
+}
+
+fn shift_hyperlinks(xml: &str, insert_at: u32) -> String {
+    let Some(hl_start) = xml.find("<hyperlinks") else {
+        return xml.to_string();
+    };
+    let Some(hl_end_rel) = xml[hl_start..].find("</hyperlinks>") else {
+        return xml.to_string();
+    };
+    let hl_end = hl_start + hl_end_rel + "</hyperlinks>".len();
+    let hl = &xml[hl_start..hl_end];
+
+    let mut updated = String::with_capacity(hl.len() + 64);
+    let mut cursor = 0usize;
+    while let Some(rel) = hl[cursor..].find("<hyperlink ") {
+        let start = cursor + rel;
+        updated.push_str(&hl[cursor..start]);
+        let Some(end_rel) = hl[start..].find('>') else {
+            updated.push_str(&hl[start..]);
+            cursor = hl.len();
+            break;
+        };
+        let tag_end = start + end_rel + 1;
+        let tag = &hl[start..tag_end];
+        if let Some(ref_val) = extract_attr(tag, "ref") {
+            let shifted_ref = if let Some(mut mr) = MergeRange::parse(&ref_val) {
+                if mr.start_row >= insert_at {
+                    mr.start_row += 1;
+                }
+                if mr.end_row >= insert_at {
+                    mr.end_row += 1;
+                }
+                Some(mr.format())
+            } else if let Some((r, c)) = parse_a1(&ref_val) {
+                if r >= insert_at {
+                    Some(format!("{}{}", col_to_letters(c), r + 1))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some(new_ref) = shifted_ref {
+                let old_attr = format!(r#"ref="{ref_val}""#);
+                let new_attr = format!(r#"ref="{new_ref}""#);
+                updated.push_str(&tag.replacen(&old_attr, &new_attr, 1));
+                cursor = tag_end;
+                continue;
+            }
+        }
+        updated.push_str(tag);
+        cursor = tag_end;
+    }
+    updated.push_str(&hl[cursor..]);
+
+    let mut out = String::with_capacity(xml.len() + 64);
+    out.push_str(&xml[..hl_start]);
+    out.push_str(&updated);
+    out.push_str(&xml[hl_end..]);
     out
 }
 
@@ -780,7 +1099,7 @@ fn parse_sheet_rows(xml: &str, shared_strings: &[String]) -> Result<BTreeMap<u32
     let mut rows: BTreeMap<u32, ParsedRow> = BTreeMap::new();
 
     let mut current_row_num: Option<u32> = None;
-    let mut current_cell_ref: Option<(u32, u32, String)> = None;
+    let mut current_cell_ref: Option<(u32, u32)> = None;
     let mut current_cell_type = String::new();
     let mut current_cell_style: Option<String> = None;
     let mut in_v = false;
@@ -814,11 +1133,7 @@ fn parse_sheet_rows(xml: &str, shared_strings: &[String]) -> Result<BTreeMap<u32
                         let key = local_name(attr.key.as_ref());
                         if let Ok(val) = attr.normalized_value(XmlVersion::Explicit1_0) {
                             match key {
-                                "r" => {
-                                    if let Some((r, c)) = parse_a1(&val) {
-                                        current_cell_ref = Some((r, c, col_to_letters(c)));
-                                    }
-                                }
+                                "r" => current_cell_ref = parse_a1(&val),
                                 "t" => current_cell_type = val.into_owned(),
                                 "s" => current_cell_style = Some(val.into_owned()),
                                 _ => {}
@@ -881,11 +1196,16 @@ fn parse_sheet_rows(xml: &str, shared_strings: &[String]) -> Result<BTreeMap<u32
             Ok(Event::Text(e)) if in_v || in_is_t => {
                 buf.push_str(e.as_ref());
             }
+            Ok(Event::GeneralRef(e)) if in_v || in_is_t => {
+                if let Some(resolved) = resolve_xml_entity(e.as_ref()) {
+                    buf.push_str(&resolved);
+                }
+            }
             Ok(Event::End(e)) => match local_name(e.name().as_ref()) {
                 "v" => in_v = false,
                 "t" => in_is_t = false,
                 "c" => {
-                    if let (Some(rn), Some((_, col_idx, _))) =
+                    if let (Some(rn), Some((_, col_idx))) =
                         (current_row_num, current_cell_ref.take())
                     {
                         let raw_val = buf.trim().to_string();
@@ -985,6 +1305,11 @@ fn read_shared_strings(zip: &mut ZipArchive<File>) -> Option<Vec<String>> {
                 _ => {}
             },
             Ok(Event::Text(e)) if in_t => current.push_str(e.as_ref()),
+            Ok(Event::GeneralRef(e)) if in_t => {
+                if let Some(resolved) = resolve_xml_entity(e.as_ref()) {
+                    current.push_str(&resolved);
+                }
+            }
             Ok(Event::End(e)) => match local_name(e.name().as_ref()) {
                 "t" => in_t = false,
                 "si" => {
@@ -998,6 +1323,28 @@ fn read_shared_strings(zip: &mut ZipArchive<File>) -> Option<Vec<String>> {
         }
     }
     Some(strings)
+}
+
+fn resolve_xml_entity(name: &str) -> Option<String> {
+    match name {
+        "amp" => Some("&".to_string()),
+        "lt" => Some("<".to_string()),
+        "gt" => Some(">".to_string()),
+        "quot" => Some("\"".to_string()),
+        "apos" => Some("'".to_string()),
+        _ if name.starts_with("#x") || name.starts_with("#X") => {
+            u32::from_str_radix(&name[2..], 16)
+                .ok()
+                .and_then(char::from_u32)
+                .map(|c| c.to_string())
+        }
+        _ if name.starts_with('#') => name[1..]
+            .parse::<u32>()
+            .ok()
+            .and_then(char::from_u32)
+            .map(|c| c.to_string()),
+        _ => None,
+    }
 }
 
 fn resolve_sheet_xml_path(zip: &mut ZipArchive<File>, sheet_name: &str) -> Option<String> {
@@ -1175,13 +1522,39 @@ fn build_new_register_sheet_xml(sheet_name: &str, rows: &[NewRow]) -> String {
         "B4:G4".to_string(),
     ];
 
-    // Group rows in order by month, restarting No at 1 per month group.
+    // Sort/group chronologically by parsed date or month so interleaved months stay grouped cleanly.
+    let mut ordered: Vec<(usize, &NewRow)> = rows.iter().enumerate().collect();
+    ordered.sort_by(|(ia, a), (ib, b)| {
+        let da = parse_date_str(&a.tanggal_masuk_text);
+        let db = parse_date_str(&b.tanggal_masuk_text);
+        match (da, db) {
+            (Some(x), Some(y)) => x.cmp(&y).then_with(|| ia.cmp(ib)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => {
+                let ma = parse_indonesian_month(&a.bulan).unwrap_or(99);
+                let mb = parse_indonesian_month(&b.bulan).unwrap_or(99);
+                ma.cmp(&mb).then_with(|| ia.cmp(ib))
+            }
+        }
+    });
+
+    let std_map = WriteColMap {
+        bulan: Some(1),
+        tanggal: Some(2),
+        no: Some(3),
+        jenis: Some(4),
+        nama_kegiatan: Some(5),
+        pengirim: Some(6),
+        file_surat: Some(7),
+    };
+    let plain_styles: HashMap<u32, String> = (1..=7).map(|c| (c, "2".to_string())).collect();
+
     let mut current_row_num: u32 = 6;
     let mut month_counters: HashMap<String, u32> = HashMap::new();
     let mut active_month: Option<(String, u32, u32)> = None;
-    let plain_styles: HashMap<u32, String> = (1..=7).map(|c| (c, "2".to_string())).collect();
 
-    for r in rows {
+    for (_, r) in ordered {
         let key = r.bulan.trim().to_uppercase();
         let entry_no = month_counters.entry(key.clone()).or_insert(0);
         *entry_no += 1;
@@ -1205,13 +1578,15 @@ fn build_new_register_sheet_xml(sheet_name: &str, rows: &[NewRow]) -> String {
             }
         };
 
-        let cells = build_row_cells_xml(
+        let cells_map = build_dynamic_cells_map(
             current_row_num,
+            &std_map,
             write_month_label,
             no_val,
             r,
             &plain_styles,
         );
+        let cells: String = cells_map.into_values().collect();
         sheet_rows.push_str(&format!(r#"<row r="{current_row_num}">{cells}</row>"#));
         current_row_num += 1;
     }
@@ -1256,12 +1631,12 @@ const CONTENT_TYPES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalo
 </Types>"#;
 
 const ROOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationships xmlns="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
 </Relationships>"#;
 
 const WORKBOOK_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationships xmlns="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>"#;

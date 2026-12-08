@@ -159,6 +159,7 @@ impl App {
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Escape) {
                 self.ws.status_message = None;
+                self.ws.warning_message = None;
                 self.ws.error_message = None;
             }
             if self.ws.step == AppStep::Step2ExcelValidation && !self.ws.table_rows.is_empty() {
@@ -205,7 +206,7 @@ impl eframe::App for App {
                             .color(palette.brand_title),
                     );
                     ui.label(
-                        RichText::new("HMD TEP FIP UM 2026")
+                        RichText::new("made by virzarasydan")
                             .small()
                             .color(palette.text_secondary),
                     );
@@ -232,8 +233,11 @@ impl eframe::App for App {
                 });
             });
 
-        // Status / error feedback banners (R-27)
-        if self.ws.error_message.is_some() || self.ws.status_message.is_some() {
+        // Status / warning / error feedback banners (R-27)
+        if self.ws.error_message.is_some()
+            || self.ws.warning_message.is_some()
+            || self.ws.status_message.is_some()
+        {
             egui::TopBottomPanel::bottom("feedback_bar")
                 .frame(
                     Frame::new()
@@ -257,6 +261,28 @@ impl eframe::App for App {
                                         |ui| {
                                             if ui.small_button("Tutup").clicked() {
                                                 self.ws.error_message = None;
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                    }
+                    if let Some(warn) = self.ws.warning_message.clone() {
+                        Frame::new()
+                            .fill(palette.yellow_bg)
+                            .stroke(Stroke::new(1.0_f32, palette.yellow_border))
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&warn).color(palette.yellow_text).strong(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Tutup").clicked() {
+                                                self.ws.warning_message = None;
                                             }
                                         },
                                     );

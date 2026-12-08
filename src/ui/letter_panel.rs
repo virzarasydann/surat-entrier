@@ -406,9 +406,22 @@ pub fn show_step2_right_pane(
     });
     ui.add_space(4.0_f32);
 
-    // Uploaded letters list (clicking a PDF highlights its paired Excel row on the left)
+    // Uploaded letters list (clicking a PDF highlights its paired Excel row; buttons allow manual link/unlink)
     if !ws.letters.is_empty() {
         let mut clicked_letter: Option<usize> = None;
+        let mut link_letter_to_selected: Option<usize> = None;
+        let mut trigger_unlink = false;
+
+        let selected_is_existing = ws
+            .selected_row_idx
+            .and_then(|i| ws.table_rows.get(i))
+            .map(|r| matches!(r.origin, crate::state::RowOrigin::ExistingExcel { .. }))
+            .unwrap_or(false);
+        let selected_linked_letter = ws
+            .selected_row_idx
+            .and_then(|i| ws.table_rows.get(i))
+            .and_then(|r| r.linked_letter_index);
+
         Frame::new()
             .fill(palette.panel_bg)
             .stroke(Stroke::new(1.0_f32, palette.border))
@@ -417,7 +430,7 @@ pub fn show_step2_right_pane(
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("step2_pdf_list")
-                    .max_height(90.0_f32)
+                    .max_height(96.0_f32)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for (idx, item) in ws.letters.iter().enumerate() {
@@ -433,11 +446,23 @@ pub fn show_step2_right_pane(
                                 {
                                     clicked_letter = Some(idx);
                                 }
+                                if item.text_empty_warning {
+                                    status_chip(ui, palette, Tone::Red, "Scan / kosong");
+                                }
                                 if let Some(row) = paired_row {
                                     if row.is_duplicate {
                                         status_chip(ui, palette, Tone::Neutral, "Taut Excel");
                                     } else {
                                         status_chip(ui, palette, Tone::Ok, "Baris Baru");
+                                    }
+                                }
+                                if selected_is_existing {
+                                    if selected_linked_letter == Some(idx) {
+                                        if ui.small_button("Lepas tautan").clicked() {
+                                            trigger_unlink = true;
+                                        }
+                                    } else if ui.small_button("Tautkan ke baris").clicked() {
+                                        link_letter_to_selected = Some(idx);
                                     }
                                 }
                             });
@@ -446,6 +471,12 @@ pub fn show_step2_right_pane(
             });
         if let Some(idx) = clicked_letter {
             ws.select_letter(idx);
+        }
+        if let Some(idx) = link_letter_to_selected {
+            ws.manual_link_letter_to_selected_row(idx);
+        }
+        if trigger_unlink {
+            ws.unlink_selected_row();
         }
         ui.add_space(6.0_f32);
     }

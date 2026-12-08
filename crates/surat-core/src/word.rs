@@ -223,14 +223,30 @@ fn build_data_row(seq_no: usize, row: &ExportRow) -> TableRow {
         .into_iter()
         .zip(COL_WIDTHS.iter())
         .map(|((val, align), &width)| {
-            TableCell::new()
+            let mut cell = TableCell::new()
                 .width(width, WidthType::Dxa)
-                .vertical_align(VAlignType::Center)
-                .add_paragraph(
+                .vertical_align(VAlignType::Center);
+            let lines: Vec<&str> = val
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            if lines.is_empty() {
+                cell = cell.add_paragraph(
                     Paragraph::new()
                         .align(align)
-                        .add_run(styled_run(val, false)),
-                )
+                        .add_run(styled_run("", false)),
+                );
+            } else {
+                for line in lines {
+                    cell = cell.add_paragraph(
+                        Paragraph::new()
+                            .align(align)
+                            .add_run(styled_run(line, false)),
+                    );
+                }
+            }
+            cell
         })
         .collect();
 

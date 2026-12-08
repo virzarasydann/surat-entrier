@@ -1,13 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use surat_core::docx_read::{extract_docx_text, parse_docx_letter};
-use surat_core::excel::{read_sheet, sheet_names};
+use surat_core::excel::{is_register_sheet, read_sheet, sheet_names};
 use surat_core::excel_write::{append_row, create_new_register};
 use surat_core::jenis::{classify_jenis, JENIS_VOCABULARY};
 use surat_core::letter::{extract_pdf_text, parse_letter_text};
 use surat_core::linking::{
     excel_month_label_from_date_str, format_as_ddmmyyyy, link_letters, month_banner_from_date_str,
+    parse_date_str,
 };
 use surat_core::model::{ExportRow, Jenis, Letter, LinkConfidence, NewRow, Row};
 use surat_core::word::build_recap_docx;
@@ -62,6 +63,32 @@ pub enum RowOrigin {
     ExistingExcel { excel_index: usize },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum SnapshotKey {
+    LetterPath(PathBuf),
+    ExcelRow(usize),
+}
+
+struct RowSnapshot {
+    selected_for_export: bool,
+    recorded_to_excel: bool,
+    date_confirmed: bool,
+    val_jenis: FieldValidation,
+    val_kegiatan: FieldValidation,
+    val_pengirim: FieldValidation,
+    tanggal_masuk: String,
+    jenis: String,
+    jenis_is_known: bool,
+    nama_kegiatan: String,
+    pengirim: String,
+    no_surat: String,
+    tanggal_kegiatan: String,
+    acara: String,
+    kepada: String,
+    file_surat: String,
+    no: Option<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TableRowState {
     pub origin: RowOrigin,
@@ -85,6 +112,7 @@ pub struct TableRowState {
     pub tanggal_kegiatan: String,
     pub acara: String,
     pub kepada: String,
+    pub raw_summary: String,
 
     pub val_jenis: FieldValidation,
     pub val_kegiatan: FieldValidation,
@@ -114,6 +142,14 @@ impl TableRowState {
         self.tanggal_ambiguous && !self.date_confirmed
     }
 
+    pub fn has_invalid_or_empty_date(&self) -> bool {
+        parse_date_str(&self.tanggal_masuk).is_none()
+    }
+
+    pub fn has_missing_required_text(&self) -> bool {
+        self.nama_kegiatan.trim().is_empty() || self.pengirim.trim().is_empty()
+    }
+
     pub fn has_unknown_jenis(&self) -> bool {
         !self.jenis_is_known || self.jenis.trim().is_empty()
     }
@@ -123,12 +159,17 @@ impl TableRowState {
             && !self.recorded_to_excel
             && self.is_validated()
             && !self.has_unconfirmed_date()
+            && !self.has_invalid_or_empty_date()
             && !self.has_unknown_jenis()
-            && !self.tanggal_masuk.trim().is_empty()
+            && !self.has_missing_required_text()
     }
 
     pub fn can_export_to_word(&self) -> bool {
-        self.is_validated() && !self.has_unconfirmed_date() && !self.has_unknown_jenis()
+        self.is_validated()
+            && !self.has_unconfirmed_date()
+            && !self.has_invalid_or_empty_date()
+            && !self.has_unknown_jenis()
+            && !self.has_missing_required_text()
     }
 
     pub fn confirm_all_three(&mut self) {
@@ -158,21 +199,21 @@ impl TableRowState {
         }
     }
 
-    pub fn to_new_excel_row(&self) -> NewRow {
-        let bulan = if self.bulan.trim().is_empty() {
-            excel_month_label_from_date_str(&self.tanggal_masuk)
-                .unwrap_or_else(|| "MEI".to_string())
-        } else {
-            self.bulan.clone()
-        };
-        NewRow {
+    pub fn to_new_excel_row(&self) -> Result<NewRow, String> {
+        let bulan = excel_month_label_from_date_str(&self.tanggal_masuk).ok_or_else(|| {
+            format!(
+                "Tanggal Masuk '{}' tidak valid; isi format DD/MM/YYYY terlebih dahulu.",
+                self.tanggal_masuk
+            )
+        })?;
+        Ok(NewRow {
             bulan,
             tanggal_masuk_text: self.tanggal_masuk.clone(),
             jenis: self.jenis.clone(),
             nama_kegiatan: self.nama_kegiatan.clone(),
             pengirim: self.pengirim.clone(),
             file_surat: self.file_surat.clone(),
-        }
+        })
     }
 }
 
@@ -188,16 +229,21 @@ pub struct WorkspaceState {
     pub excel_path: Option<PathBuf>,
     pub available_sheets: Vec<String>,
     pub selected_sheet: String,
+    pub sheet_writable: bool,
     pub excel_rows_raw: Vec<Row>,
 
     pub new_excel_path: Option<PathBuf>,
     pub new_excel_sheet: String,
+
+    pub manual_links: HashMap<usize, usize>,
+    pub unlinked_excel_rows: HashSet<usize>,
 
     pub table_rows: Vec<TableRowState>,
     pub selected_row_idx: Option<usize>,
     pub scroll_to_selected_row: bool,
 
     pub status_message: Option<String>,
+    pub warning_message: Option<String>,
     pub error_message: Option<String>,
 }
 
@@ -242,7 +288,9 @@ impl WorkspaceState {
                     }
                     (Err(e), _) | (_, Err(e)) => Err(format!("{filename}: {e}")),
                 },
-                _ => Err(format!("{filename}: format tidak didukung (harus .pdf atau .docx)")),
+                _ => Err(format!(
+                    "{filename}: format tidak didukung (harus .pdf atau .docx)"
+                )),
             };
 
             match parsed {
@@ -281,12 +329,10 @@ impl WorkspaceState {
         if loaded > 0 {
             self.rebuild_table_rows();
             self.letters_dirty = false;
-            let mut status = format!("{loaded} surat berhasil dimuat.");
-            if !warnings.is_empty() {
-                status.push(' ');
-                status.push_str(&warnings.join(" "));
-            }
-            self.status_message = Some(status);
+            self.status_message = Some(format!("{loaded} surat berhasil dimuat."));
+        }
+        if !warnings.is_empty() {
+            self.warning_message = Some(warnings.join(" "));
         }
         if !errors.is_empty() {
             self.error_message = Some(errors.join("\n"));
@@ -296,6 +342,13 @@ impl WorkspaceState {
     pub fn remove_letter(&mut self, index: usize) {
         if index < self.letters.len() {
             self.letters.remove(index);
+            // Re-index manual links after removal
+            self.manual_links.retain(|_, li| *li != index);
+            for li in self.manual_links.values_mut() {
+                if *li > index {
+                    *li -= 1;
+                }
+            }
             self.selected_letter_idx = if self.letters.is_empty() {
                 None
             } else {
@@ -308,6 +361,7 @@ impl WorkspaceState {
 
     pub fn load_existing_excel(&mut self, path: &Path) {
         self.error_message = None;
+        self.warning_message = None;
         match sheet_names(path) {
             Ok(names) => {
                 if names.is_empty() {
@@ -322,6 +376,9 @@ impl WorkspaceState {
                 self.excel_path = Some(path.to_path_buf());
                 self.available_sheets = names;
                 self.excel_mode = ExcelMode::Existing;
+                self.manual_links.clear();
+                self.unlinked_excel_rows.clear();
+                self.table_rows.clear();
                 self.select_sheet(&default_sheet);
             }
             Err(e) => {
@@ -337,13 +394,25 @@ impl WorkspaceState {
         match read_sheet(&path, sheet_name) {
             Ok(sheet) => {
                 self.selected_sheet = sheet.name;
+                self.sheet_writable = is_register_sheet(&sheet.columns);
                 self.excel_rows_raw = sheet.rows;
+                self.manual_links.clear();
+                self.unlinked_excel_rows.clear();
+                self.table_rows.clear();
                 self.rebuild_table_rows();
                 self.status_message = Some(format!(
                     "Sheet '{}' dimuat ({} baris).",
                     self.selected_sheet,
                     self.excel_rows_raw.len()
                 ));
+                if !self.sheet_writable {
+                    self.warning_message = Some(format!(
+                        "Sheet '{}' bukan tabel register surat standar; Catat ke Excel dinonaktifkan untuk sheet ini.",
+                        self.selected_sheet
+                    ));
+                } else {
+                    self.warning_message = None;
+                }
             }
             Err(e) => {
                 self.error_message = Some(format!("Gagal membaca sheet '{sheet_name}': {e}"));
@@ -354,28 +423,138 @@ impl WorkspaceState {
     pub fn set_new_excel_target(&mut self, path: PathBuf) {
         self.excel_mode = ExcelMode::NewFile;
         self.new_excel_path = Some(path);
+        self.sheet_writable = true;
         if self.new_excel_sheet.trim().is_empty() {
             self.new_excel_sheet = "SURAT MASUK".to_string();
         }
         self.rebuild_table_rows();
     }
 
-    /// Rebuilds the unified Step 2 row table:
-    /// - New rows from unlinked letters appear at the top marked as `[Baru]`.
-    /// - Existing Excel rows appear below; any letter matching an existing row is paired
-    ///   (marked `[Duplikat]` so no double row is created) and populates NO SURAT,
-    ///   TANGGAL KEGIATAN, ACARA, and KEPADA.
+    /// Manually links an uploaded letter (`letter_idx`) to the currently selected Excel row.
+    pub fn manual_link_letter_to_selected_row(&mut self, letter_idx: usize) {
+        if letter_idx >= self.letters.len() {
+            return;
+        }
+        let Some(sel_idx) = self.selected_row_idx else {
+            return;
+        };
+        let Some(RowOrigin::ExistingExcel { excel_index }) =
+            self.table_rows.get(sel_idx).map(|r| r.origin)
+        else {
+            return;
+        };
+
+        // Remove any previous manual link using this letter so 1-to-1 pairing stays clean.
+        self.manual_links.retain(|_, li| *li != letter_idx);
+        self.unlinked_excel_rows.remove(&excel_index);
+        self.manual_links.insert(excel_index, letter_idx);
+        self.rebuild_table_rows();
+
+        if let Some(new_sel) = self
+            .table_rows
+            .iter()
+            .position(|r| r.origin == RowOrigin::ExistingExcel { excel_index })
+        {
+            self.select_row(new_sel);
+        }
+    }
+
+    /// Unlinks the currently selected Excel row from its paired letter (e.g. overriding a fuzzy match)
+    /// so the letter returns as an independent `[Baru]` row.
+    pub fn unlink_selected_row(&mut self) {
+        let Some(sel_idx) = self.selected_row_idx else {
+            return;
+        };
+        let Some(RowOrigin::ExistingExcel { excel_index }) =
+            self.table_rows.get(sel_idx).map(|r| r.origin)
+        else {
+            return;
+        };
+
+        self.manual_links.remove(&excel_index);
+        self.unlinked_excel_rows.insert(excel_index);
+        self.rebuild_table_rows();
+
+        if let Some(new_sel) = self
+            .table_rows
+            .iter()
+            .position(|r| r.origin == RowOrigin::ExistingExcel { excel_index })
+        {
+            self.select_row(new_sel);
+        }
+    }
+
+    fn snapshot_existing_rows(&self) -> HashMap<SnapshotKey, RowSnapshot> {
+        let mut map = HashMap::new();
+        for row in &self.table_rows {
+            let key = match row.origin {
+                RowOrigin::NewFromLetter { letter_index } => {
+                    let Some(u) = self.letters.get(letter_index) else {
+                        continue;
+                    };
+                    SnapshotKey::LetterPath(u.path.clone())
+                }
+                RowOrigin::ExistingExcel { excel_index } => SnapshotKey::ExcelRow(excel_index),
+            };
+            map.insert(
+                key,
+                RowSnapshot {
+                    selected_for_export: row.selected_for_export,
+                    recorded_to_excel: row.recorded_to_excel,
+                    date_confirmed: row.date_confirmed,
+                    val_jenis: row.val_jenis,
+                    val_kegiatan: row.val_kegiatan,
+                    val_pengirim: row.val_pengirim,
+                    tanggal_masuk: row.tanggal_masuk.clone(),
+                    jenis: row.jenis.clone(),
+                    jenis_is_known: row.jenis_is_known,
+                    nama_kegiatan: row.nama_kegiatan.clone(),
+                    pengirim: row.pengirim.clone(),
+                    no_surat: row.no_surat.clone(),
+                    tanggal_kegiatan: row.tanggal_kegiatan.clone(),
+                    acara: row.acara.clone(),
+                    kepada: row.kepada.clone(),
+                    file_surat: row.file_surat.clone(),
+                    no: row.no,
+                },
+            );
+        }
+        map
+    }
+
+    /// Rebuilds the unified Step 2 row table while preserving user validations, selections,
+    /// and edits across letter uploads or link changes.
     pub fn rebuild_table_rows(&mut self) {
+        let snapshots = self.snapshot_existing_rows();
+        let prev_selected_origin = self
+            .selected_row_idx
+            .and_then(|i| self.table_rows.get(i))
+            .map(|r| r.origin);
+
         let base_rows: &[Row] = match self.excel_mode {
             ExcelMode::Existing => &self.excel_rows_raw,
             ExcelMode::NewFile => &[],
         };
         let core_letters: Vec<Letter> = self.letters.iter().map(|u| u.letter.clone()).collect();
-        let links = link_letters(base_rows, &core_letters);
+        let auto_links = link_letters(base_rows, &core_letters);
 
+        // Apply manual overrides first, then auto-links that don't conflict with manual links or unlinks.
         let mut row_to_link: HashMap<usize, (usize, LinkConfidence)> = HashMap::new();
         let mut linked_letters: HashMap<usize, usize> = HashMap::new();
-        for link in &links {
+
+        for (&r_idx, &l_idx) in &self.manual_links {
+            if r_idx < base_rows.len() && l_idx < self.letters.len() {
+                row_to_link.insert(r_idx, (l_idx, LinkConfidence::Manual));
+                linked_letters.insert(l_idx, r_idx);
+            }
+        }
+        for link in &auto_links {
+            if self.unlinked_excel_rows.contains(&link.row_index)
+                || row_to_link.contains_key(&link.row_index)
+                || linked_letters.contains_key(&link.letter_index)
+            {
+                continue;
+            }
             row_to_link.insert(link.row_index, (link.letter_index, link.confidence));
             linked_letters.insert(link.letter_index, link.row_index);
         }
@@ -405,7 +584,7 @@ impl WorkspaceState {
                 .clone()
                 .unwrap_or_else(|| nama_kegiatan.clone());
 
-            rows.push(TableRowState {
+            let mut item = TableRowState {
                 origin: RowOrigin::NewFromLetter {
                     letter_index: l_idx,
                 },
@@ -428,10 +607,34 @@ impl WorkspaceState {
                 tanggal_kegiatan: uploaded.letter.tanggal_kegiatan.clone().unwrap_or_default(),
                 acara,
                 kepada: uploaded.letter.kepada.clone().unwrap_or_default(),
+                raw_summary: String::new(),
                 val_jenis: FieldValidation::Pending,
                 val_kegiatan: FieldValidation::Pending,
                 val_pengirim: FieldValidation::Pending,
-            });
+            };
+
+            if let Some(snap) = snapshots.get(&SnapshotKey::LetterPath(uploaded.path.clone())) {
+                item.selected_for_export = snap.selected_for_export;
+                item.recorded_to_excel = snap.recorded_to_excel;
+                item.date_confirmed = snap.date_confirmed;
+                item.val_jenis = snap.val_jenis;
+                item.val_kegiatan = snap.val_kegiatan;
+                item.val_pengirim = snap.val_pengirim;
+                item.no = snap.no;
+                if !self.letters_dirty {
+                    item.tanggal_masuk = snap.tanggal_masuk.clone();
+                    item.jenis = snap.jenis.clone();
+                    item.jenis_is_known = snap.jenis_is_known;
+                    item.nama_kegiatan = snap.nama_kegiatan.clone();
+                    item.pengirim = snap.pengirim.clone();
+                    item.no_surat = snap.no_surat.clone();
+                    item.tanggal_kegiatan = snap.tanggal_kegiatan.clone();
+                    item.acara = snap.acara.clone();
+                    item.kepada = snap.kepada.clone();
+                    item.file_surat = snap.file_surat.clone();
+                }
+            }
+            rows.push(item);
         }
 
         // 2. Existing Excel rows below.
@@ -453,7 +656,18 @@ impl WorkspaceState {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| row.nama_kegiatan.clone());
 
-            rows.push(TableRowState {
+            let raw_summary = if !self.sheet_writable {
+                row.raw
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            } else {
+                String::new()
+            };
+
+            let mut item = TableRowState {
                 origin: RowOrigin::ExistingExcel { excel_index: r_idx },
                 selected_for_export: false,
                 linked_letter_index: linked.map(|(li, _)| li),
@@ -484,14 +698,50 @@ impl WorkspaceState {
                 kepada: linked_letter
                     .and_then(|u| u.letter.kepada.clone())
                     .unwrap_or_default(),
+                raw_summary,
                 val_jenis: FieldValidation::Pending,
                 val_kegiatan: FieldValidation::Pending,
                 val_pengirim: FieldValidation::Pending,
-            });
+            };
+
+            if let Some(snap) = snapshots.get(&SnapshotKey::ExcelRow(r_idx)) {
+                item.selected_for_export = snap.selected_for_export;
+                item.date_confirmed = snap.date_confirmed;
+                item.val_jenis = snap.val_jenis;
+                item.val_kegiatan = snap.val_kegiatan;
+                item.val_pengirim = snap.val_pengirim;
+                item.tanggal_masuk = snap.tanggal_masuk.clone();
+                item.jenis = snap.jenis.clone();
+                item.jenis_is_known = snap.jenis_is_known;
+                item.nama_kegiatan = snap.nama_kegiatan.clone();
+                item.pengirim = snap.pengirim.clone();
+                item.file_surat = snap.file_surat.clone();
+                // Keep newly linked letter fields if previously empty, otherwise preserve edits
+                if !snap.no_surat.is_empty() {
+                    item.no_surat = snap.no_surat.clone();
+                }
+                if !snap.tanggal_kegiatan.is_empty() {
+                    item.tanggal_kegiatan = snap.tanggal_kegiatan.clone();
+                }
+                if !snap.acara.is_empty() && linked_letter.is_none() {
+                    item.acara = snap.acara.clone();
+                }
+                if !snap.kepada.is_empty() {
+                    item.kepada = snap.kepada.clone();
+                }
+            }
+            rows.push(item);
         }
 
         self.table_rows = rows;
         self.letters_dirty = false;
+
+        if let Some(origin) = prev_selected_origin {
+            if let Some(pos) = self.table_rows.iter().position(|r| r.origin == origin) {
+                self.selected_row_idx = Some(pos);
+                return;
+            }
+        }
         if let Some(sel) = self.selected_row_idx {
             if sel >= self.table_rows.len() {
                 self.selected_row_idx = if self.table_rows.is_empty() {
@@ -505,8 +755,6 @@ impl WorkspaceState {
         }
     }
 
-    /// Selecting an Excel row automatically selects its paired uploaded PDF (or `None`
-    /// so the right pane displays `"PDF tidak ditemukan"`, never opening the wrong file).
     pub fn select_row(&mut self, row_idx: usize) {
         if row_idx >= self.table_rows.len() {
             return;
@@ -516,7 +764,6 @@ impl WorkspaceState {
         self.selected_letter_idx = self.table_rows[row_idx].linked_letter_index;
     }
 
-    /// Selecting a PDF in the right pane highlights its paired Excel/table row on the left.
     pub fn select_letter(&mut self, letter_idx: usize) {
         if letter_idx >= self.letters.len() {
             return;
@@ -539,11 +786,13 @@ impl WorkspaceState {
             .collect()
     }
 
-    /// Returns whether "Catat ke Excel" is enabled: requires a target workbook path and
-    /// at least one checked new row, with NO checked new row having yellow/red/unconfirmed fields.
     pub fn can_record_excel(&self) -> bool {
         let has_target = match self.excel_mode {
-            ExcelMode::Existing => self.excel_path.is_some() && !self.selected_sheet.is_empty(),
+            ExcelMode::Existing => {
+                self.excel_path.is_some()
+                    && !self.selected_sheet.is_empty()
+                    && self.sheet_writable
+            }
             ExcelMode::NewFile => {
                 self.new_excel_path.is_some() && !self.new_excel_sheet.trim().is_empty()
             }
@@ -563,9 +812,6 @@ impl WorkspaceState {
         !new_checked.is_empty() && new_checked.iter().all(|r| r.can_record_to_excel())
     }
 
-    /// Returns whether "Export Word" is enabled: at least one checked row, and every
-    /// checked row is fully validated (no yellow/red fields, no unconfirmed ambiguous date,
-    /// no unknown Jenis).
     pub fn can_export_word(&self) -> bool {
         let checked = self.checked_rows();
         !checked.is_empty() && checked.iter().all(|r| r.can_export_to_word())
@@ -574,7 +820,7 @@ impl WorkspaceState {
     pub fn record_checked_rows_to_excel(&mut self) -> Result<usize, String> {
         if !self.can_record_excel() {
             return Err(
-                "Pastikan ada baris baru yang dicentang dan semua field kuning/merah sudah divalidasi."
+                "Pastikan target sheet valid, ada baris baru yang dicentang, dan semua field wajib/validasi sudah OK."
                     .to_string(),
             );
         }
@@ -592,10 +838,11 @@ impl WorkspaceState {
             })
             .collect();
 
-        let new_rows: Vec<NewRow> = target_indices
-            .iter()
-            .map(|&i| self.table_rows[i].to_new_excel_row())
-            .collect();
+        let mut prepared: Vec<(usize, NewRow)> = Vec::with_capacity(target_indices.len());
+        for i in target_indices {
+            let nr = self.table_rows[i].to_new_excel_row()?;
+            prepared.push((i, nr));
+        }
 
         match self.excel_mode {
             ExcelMode::Existing => {
@@ -604,18 +851,26 @@ impl WorkspaceState {
                     .clone()
                     .ok_or_else(|| "File Excel belum dipilih.".to_string())?;
                 let sheet = self.selected_sheet.clone();
-                for nr in &new_rows {
+                let mut count = 0usize;
+                for (row_idx, nr) in &prepared {
                     append_row(&path, &sheet, nr)
                         .map_err(|e| format!("Gagal mencatat ke Excel: {e}"))?;
+                    // Mark immediately per row so partial failure never duplicates earlier rows on retry.
+                    self.table_rows[*row_idx].recorded_to_excel = true;
+                    count += 1;
                 }
-                for &i in &target_indices {
-                    self.table_rows[i].recorded_to_excel = true;
-                }
-                // Reload sheet so newly recorded rows and assigned No numbers appear live.
                 if let Ok(reloaded) = read_sheet(&path, &sheet) {
+                    // Sync newly assigned No numbers onto the recorded rows.
+                    for (row_idx, nr) in &prepared {
+                        if let Some(found) = reloaded.rows.iter().rev().find(|r| {
+                            r.file_surat == nr.file_surat
+                                && r.tanggal_masuk_text == nr.tanggal_masuk_text
+                        }) {
+                            self.table_rows[*row_idx].no = found.no;
+                        }
+                    }
                     self.excel_rows_raw = reloaded.rows;
                 }
-                let count = new_rows.len();
                 self.status_message = Some(format!(
                     "{count} baris baru berhasil dicatat ke '{}' (backup otomatis dibuat).",
                     path.display()
@@ -629,14 +884,28 @@ impl WorkspaceState {
                     .clone()
                     .ok_or_else(|| "Lokasi file Excel baru belum dipilih.".to_string())?;
                 let sheet = self.new_excel_sheet.trim().to_string();
+                let new_rows: Vec<NewRow> = prepared.iter().map(|(_, nr)| nr.clone()).collect();
                 create_new_register(&path, &sheet, &new_rows)
                     .map_err(|e| format!("Gagal membuat file Excel baru: {e}"))?;
-                for &i in &target_indices {
-                    self.table_rows[i].recorded_to_excel = true;
-                }
                 let count = new_rows.len();
+
+                // Transition immediately to Existing mode pointing at the newly created workbook
+                // so subsequent Catat clicks append safely instead of overwriting prior rows.
+                self.excel_mode = ExcelMode::Existing;
+                self.excel_path = Some(path.clone());
+                self.available_sheets = vec![sheet.clone()];
+                self.selected_sheet = sheet.clone();
+                self.sheet_writable = true;
+                if let Ok(reloaded) = read_sheet(&path, &sheet) {
+                    self.excel_rows_raw = reloaded.rows;
+                }
+                for (row_idx, _) in &prepared {
+                    self.table_rows[*row_idx].recorded_to_excel = true;
+                }
+                self.rebuild_table_rows();
+
                 self.status_message = Some(format!(
-                    "File Excel baru '{}' dibuat dengan {count} baris.",
+                    "File Excel baru '{}' dibuat dengan {count} baris (otomatis beralih ke mode File Existing untuk pencatatan berikutnya).",
                     path.display()
                 ));
                 self.error_message = None;
@@ -648,7 +917,7 @@ impl WorkspaceState {
     pub fn export_checked_rows_to_word(&mut self, out_path: &Path) -> Result<usize, String> {
         if !self.can_export_word() {
             return Err(
-                "Export diblokir: pastikan minimal 1 baris dicentang dan tidak ada field kuning, merah, atau tanggal ambigu yang belum dikonfirmasi."
+                "Export diblokir: pastikan minimal 1 baris dicentang, semua field wajib terisi, dan tidak ada field kuning, merah, atau tanggal ambigu yang belum dikonfirmasi."
                     .to_string(),
             );
         }
@@ -658,8 +927,7 @@ impl WorkspaceState {
             .map(TableRowState::to_export_row)
             .collect();
         let count = rows.len();
-        build_recap_docx(&rows, out_path)
-            .map_err(|e| format!("Gagal export Word: {e}"))?;
+        build_recap_docx(&rows, out_path).map_err(|e| format!("Gagal export Word: {e}"))?;
         self.status_message = Some(format!(
             "Tabel rekap ({count} baris) berhasil diekspor ke '{}'.",
             out_path.display()
@@ -687,7 +955,6 @@ mod tests {
             "Pusat_Data_Administrasi-HMD_TEP_FIP_UM_2026.xlsx",
         ));
 
-        // 32 existing rows, NO duplicate added for UM BBM because it linked to MEI row 2.
         assert_eq!(ws.table_rows.len(), 32);
         let um_idx = ws
             .table_rows
@@ -701,17 +968,14 @@ mod tests {
         assert_eq!(um_row.tanggal_kegiatan, "13 Mei 2026");
         assert_eq!(um_row.kepada, "Daftar Terlampir");
 
-        // All 3 validation fields start Pending (yellow).
         assert!(um_row.has_yellow());
         assert!(!um_row.can_export_to_word());
 
-        // Clicking UM BBM row opens paired PDF (index 0); clicking unpaired row clears PDF (None).
         ws.select_row(um_idx);
         assert_eq!(ws.selected_letter_idx, Some(0));
-        ws.select_row(0); // HIMAFO has no uploaded PDF
+        ws.select_row(0);
         assert_eq!(ws.selected_letter_idx, None);
 
-        // Clicking PDF highlights its paired Excel row.
         ws.select_letter(0);
         assert_eq!(ws.selected_row_idx, Some(um_idx));
     }
@@ -723,7 +987,6 @@ mod tests {
             "Pusat_Data_Administrasi-HMD_TEP_FIP_UM_2026.xlsx",
         ));
 
-        // Row index 2 is Pelantikan (05/02/2026, ambiguous).
         ws.table_rows[2].selected_for_export = true;
         assert!(ws.table_rows[2].tanggal_ambiguous);
         assert!(!ws.can_export_word(), "yellow fields must block export");
@@ -737,7 +1000,6 @@ mod tests {
         ws.table_rows[2].date_confirmed = true;
         assert!(ws.can_export_word(), "confirmed row should allow export");
 
-        // Marking a mismatch (red) blocks export again.
         ws.table_rows[2].val_pengirim = FieldValidation::Mismatch;
         assert!(!ws.can_export_word(), "red mismatch must block export");
     }
@@ -767,6 +1029,112 @@ mod tests {
         let loaded = read_sheet(&new_xlsx, "SURAT MASUK").unwrap();
         assert_eq!(loaded.rows.len(), 1);
         assert_eq!(loaded.rows[0].pengirim, "Fakultas");
+
+        // Second record after creating a new register must APPEND rather than overwrite!
+        let second_pdf = out_dir.join("Surat_Kedua.pdf");
+        std::fs::copy(fixture("Undangan_UM_BBM.pdf"), &second_pdf).unwrap();
+        ws.upload_letters(&[second_pdf]);
+        // Because UM BBM content matches row 1 via fuzzy Hal, unlink if auto-linked so it records as a new row
+        if let Some(pos) = ws
+            .table_rows
+            .iter()
+            .position(|r| r.linked_letter_index == Some(1) && matches!(r.origin, RowOrigin::ExistingExcel { .. }))
+        {
+            ws.select_row(pos);
+            ws.unlink_selected_row();
+        }
+        let new_idx = ws
+            .table_rows
+            .iter()
+            .position(|r| matches!(r.origin, RowOrigin::NewFromLetter { .. }) && !r.recorded_to_excel)
+            .expect("second letter new row missing");
+        ws.table_rows[new_idx].pengirim = "Departemen TEP".to_string();
+        ws.table_rows[new_idx].nama_kegiatan = "Kegiatan Kedua".to_string();
+        ws.table_rows[new_idx].tanggal_masuk = "18/05/2026".to_string();
+        ws.table_rows[new_idx].confirm_all_three();
+        ws.table_rows[new_idx].selected_for_export = true;
+
+        let recorded2 = ws.record_checked_rows_to_excel().unwrap();
+        assert_eq!(recorded2, 1);
+        let loaded2 = read_sheet(&new_xlsx, "SURAT MASUK").unwrap();
+        assert_eq!(
+            loaded2.rows.len(),
+            2,
+            "second Catat ke Excel must keep prior rows, not overwrite the file"
+        );
         let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn uploading_additional_letter_preserves_existing_validations_and_manual_link_works() {
+        let mut ws = WorkspaceState::new();
+        ws.load_existing_excel(&fixture(
+            "Pusat_Data_Administrasi-HMD_TEP_FIP_UM_2026.xlsx",
+        ));
+        ws.table_rows[0].confirm_all_three();
+        ws.table_rows[0].selected_for_export = true;
+
+        ws.upload_letters(&[fixture("Undangan_UM_BBM.pdf")]);
+        let himafo = ws
+            .table_rows
+            .iter()
+            .find(|r| r.pengirim == "HIMAFO")
+            .unwrap();
+        assert!(
+            himafo.is_validated(),
+            "existing Step 2 validation must not be wiped"
+        );
+        assert!(himafo.selected_for_export);
+
+        let um_idx = ws
+            .table_rows
+            .iter()
+            .position(|r| r.file_surat == "2. Undangan UM BBM.pdf")
+            .unwrap();
+        ws.select_row(um_idx);
+        ws.unlink_selected_row();
+        assert!(
+            ws.table_rows
+                .iter()
+                .any(|r| matches!(r.origin, RowOrigin::NewFromLetter { letter_index: 0 })),
+            "unlinked letter must become a NewFromLetter row"
+        );
+
+        let himafo_idx = ws
+            .table_rows
+            .iter()
+            .position(|r| r.pengirim == "HIMAFO")
+            .unwrap();
+        ws.select_row(himafo_idx);
+        ws.manual_link_letter_to_selected_row(0);
+        let himafo_linked = ws
+            .table_rows
+            .iter()
+            .find(|r| r.pengirim == "HIMAFO")
+            .unwrap();
+        assert_eq!(himafo_linked.linked_letter_index, Some(0));
+        assert_eq!(himafo_linked.link_confidence, Some(LinkConfidence::Manual));
+    }
+
+    #[test]
+    fn empty_required_fields_block_export_and_edited_date_updates_excel_month() {
+        let mut ws = WorkspaceState::new();
+        ws.load_existing_excel(&fixture(
+            "Pusat_Data_Administrasi-HMD_TEP_FIP_UM_2026.xlsx",
+        ));
+        let last_idx = ws.table_rows.len() - 1;
+        ws.table_rows[last_idx].selected_for_export = true;
+        ws.table_rows[last_idx].confirm_all_three();
+        assert!(
+            !ws.can_export_word(),
+            "row with blank pengirim/nama_kegiatan must not be exportable even if clicked OK"
+        );
+
+        ws.table_rows[last_idx].pengirim = "Fakultas".into();
+        ws.table_rows[last_idx].nama_kegiatan = "Kegiatan Juni".into();
+        ws.table_rows[last_idx].tanggal_masuk = "15/06/2026".into();
+        assert!(ws.can_export_word());
+        let nr = ws.table_rows[last_idx].to_new_excel_row().unwrap();
+        assert_eq!(nr.bulan, "JUNI");
     }
 }

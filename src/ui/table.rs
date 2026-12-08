@@ -179,227 +179,398 @@ pub fn show_step2_left_pane(
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::same(4))
             .show(ui, |ui| {
-                egui::ScrollArea::both()
-                    .id_salt("step2_excel_table")
-                    .max_height(table_height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        egui::Grid::new("excel_rows_grid")
-                            .num_columns(10)
-                            .striped(false)
-                            .spacing([6.0_f32, 4.0_f32])
-                            .show(ui, |ui| {
-                                // Header row
-                                for header in [
-                                    "Pilih",
-                                    "Status",
-                                    "No",
-                                    "Instansi",
-                                    "No Surat",
-                                    "Jenis / Hal",
-                                    "Tgl Masuk",
-                                    "Tgl Kegiatan",
-                                    "Acara / Kegiatan",
-                                    "Kepada",
-                                ] {
-                                    ui.label(
-                                        RichText::new(header)
-                                            .small()
-                                            .strong()
-                                            .color(palette.text_secondary),
-                                    );
-                                }
-                                ui.end_row();
+                // Single horizontal scroll area capped to `table_height` wrapping a pinned header strip
+                // + vertical scroll body, with strict fixed column widths so headers align to the pixel.
+                let col_widths: [f32; 10] = [
+                    30.0,  // Pilih
+                    118.0, // Status
+                    28.0,  // No
+                    112.0, // Instansi
+                    128.0, // No Surat
+                    96.0,  // Jenis / Hal
+                    108.0, // Tgl Masuk
+                    92.0,  // Tgl Kegiatan
+                    185.0, // Acara / Kegiatan
+                    110.0, // Kepada
+                ];
+                let headers = [
+                    "Pilih",
+                    "Status",
+                    "No",
+                    "Instansi",
+                    "No Surat",
+                    "Jenis / Hal",
+                    "Tgl Masuk",
+                    "Tgl Kegiatan",
+                    "Acara / Kegiatan",
+                    "Kepada",
+                ];
 
+                egui::ScrollArea::horizontal()
+                    .id_salt("step2_excel_table_h")
+                    .max_height(table_height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        // Pinned header row
+                        Frame::new()
+                            .fill(palette.header_bg)
+                            .inner_margin(Margin::symmetric(4, 4))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0_f32;
+                                    for (title, &w) in headers.iter().zip(col_widths.iter()) {
+                                        fixed_col(ui, w, |ui| {
+                                            ui.label(
+                                                RichText::new(*title)
+                                                    .small()
+                                                    .strong()
+                                                    .color(palette.text_primary),
+                                            );
+                                        });
+                                    }
+                                });
+                            });
+
+                        egui::ScrollArea::vertical()
+                            .id_salt("step2_excel_table_v")
+                            .max_height((table_height - 30.0_f32).max(120.0_f32))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
                                 for (idx, row) in ws.table_rows.iter_mut().enumerate() {
                                     let is_selected = ws.selected_row_idx == Some(idx);
-
-                                    // Checkbox (auto-scroll selected row into view when selection changed)
-                                    let cb_resp = ui.checkbox(&mut row.selected_for_export, "");
-                                    if is_selected && ws.scroll_to_selected_row {
-                                        cb_resp.scroll_to_me(Some(egui::Align::Center));
-                                    }
-
-                                    // Origin + validation status badge
-                                    ui.horizontal(|ui| {
-                                        if matches!(row.origin, RowOrigin::NewFromLetter { .. }) {
-                                            if row.recorded_to_excel {
-                                                status_chip(ui, palette, Tone::Ok, "Tercatat");
-                                            } else {
-                                                status_chip(ui, palette, Tone::Neutral, "Baru");
-                                            }
-                                        } else if row.is_duplicate {
-                                            let label = match row.link_confidence {
-                                                Some(LinkConfidence::Fuzzy) => "Duplikat (Fuzzy)",
-                                                _ => "Duplikat",
-                                            };
-                                            status_chip(ui, palette, Tone::Neutral, label);
-                                        }
-
-                                        if row.has_red() {
-                                            status_chip(ui, palette, Tone::Red, "Koreksi");
-                                        } else if row.has_yellow() {
-                                            status_chip(ui, palette, Tone::Yellow, "Belum valid");
-                                        } else if row.has_unconfirmed_date() {
-                                            status_chip(ui, palette, Tone::Yellow, "Tgl ambigu");
-                                        } else if row.has_unknown_jenis() {
-                                            status_chip(ui, palette, Tone::Red, "Jenis?");
-                                        } else {
-                                            status_chip(ui, palette, Tone::Ok, "OK");
-                                        }
-                                    });
-
-                                    // No
-                                    let no_str = row
-                                        .no
-                                        .map(|n| n.to_string())
-                                        .unwrap_or_else(|| "-".to_string());
-                                    if ui
-                                        .selectable_label(
-                                            is_selected,
-                                            RichText::new(no_str).monospace(),
-                                        )
-                                        .clicked()
-                                    {
-                                        row_clicked = Some(idx);
-                                    }
-
-                                    // Instansi / Pengirim (highlighted per val_pengirim)
-                                    if validated_cell(
-                                        ui,
-                                        palette,
-                                        &row.pengirim,
-                                        row.val_pengirim,
-                                        is_selected,
-                                        115.0_f32,
-                                    ) {
-                                        row_clicked = Some(idx);
-                                    }
-
-                                    // No Surat
-                                    let no_surat_disp = if row.no_surat.is_empty() {
-                                        "-"
+                                    let row_bg = if is_selected {
+                                        palette.row_selected_bg
+                                    } else if idx % 2 == 1 {
+                                        palette.row_alt_bg
                                     } else {
-                                        row.no_surat.as_str()
+                                        palette.panel_bg
                                     };
-                                    if ui
-                                        .add_sized(
-                                            [130.0_f32, 22.0_f32],
-                                            egui::SelectableLabel::new(
-                                                is_selected,
-                                                RichText::new(no_surat_disp).monospace().small(),
-                                            ),
-                                        )
-                                        .clicked()
-                                    {
-                                        row_clicked = Some(idx);
-                                    }
 
-                                    // Jenis Surat / Hal (highlighted per val_jenis)
-                                    let jenis_disp = if row.jenis.is_empty() {
-                                        "(tidak dikenali)"
-                                    } else {
-                                        row.jenis.as_str()
-                                    };
-                                    if validated_cell(
-                                        ui,
-                                        palette,
-                                        jenis_disp,
-                                        row.val_jenis,
-                                        is_selected,
-                                        115.0_f32,
-                                    ) {
-                                        row_clicked = Some(idx);
-                                    }
+                                    Frame::new()
+                                        .fill(row_bg)
+                                        .inner_margin(Margin::symmetric(4, 3))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0_f32;
 
-                                    // Tanggal Masuk (highlighted yellow if ambiguous & unconfirmed)
-                                    let date_clicked = if row.has_unconfirmed_date() {
-                                        let (bg, border, fg) = (
-                                            palette.yellow_bg,
-                                            palette.yellow_border,
-                                            palette.yellow_text,
-                                        );
-                                        let mut clicked = false;
-                                        Frame::new()
-                                            .fill(bg)
-                                            .stroke(Stroke::new(1.0_f32, border))
-                                            .corner_radius(CornerRadius::same(3))
-                                            .inner_margin(Margin::symmetric(5, 2))
-                                            .show(ui, |ui| {
-                                                let resp = ui.selectable_label(
-                                                    is_selected,
-                                                    RichText::new(format!(
-                                                        "{} [Ambigu]",
-                                                        row.tanggal_masuk
-                                                    ))
-                                                    .monospace()
-                                                    .small()
-                                                    .color(fg),
-                                                );
-                                                clicked = resp.clicked();
+                                                // 0: Checkbox
+                                                fixed_col(ui, col_widths[0], |ui| {
+                                                    let cb_resp = ui.checkbox(
+                                                        &mut row.selected_for_export,
+                                                        "",
+                                                    );
+                                                    if is_selected && ws.scroll_to_selected_row {
+                                                        cb_resp.scroll_to_me(Some(
+                                                            egui::Align::Center,
+                                                        ));
+                                                    }
+                                                });
+
+                                                // 1: Status
+                                                fixed_col(ui, col_widths[1], |ui| {
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.spacing_mut().item_spacing =
+                                                            egui::vec2(3.0_f32, 2.0_f32);
+                                                        if matches!(
+                                                            row.origin,
+                                                            RowOrigin::NewFromLetter { .. }
+                                                        ) {
+                                                            if row.recorded_to_excel {
+                                                                status_chip(
+                                                                    ui,
+                                                                    palette,
+                                                                    Tone::Ok,
+                                                                    "Tercatat",
+                                                                );
+                                                            } else {
+                                                                status_chip(
+                                                                    ui,
+                                                                    palette,
+                                                                    Tone::Neutral,
+                                                                    "Baru",
+                                                                );
+                                                            }
+                                                        } else if row.is_duplicate {
+                                                            let label = match row.link_confidence {
+                                                                Some(LinkConfidence::Fuzzy) => {
+                                                                    "Fuzzy"
+                                                                }
+                                                                Some(LinkConfidence::Manual) => {
+                                                                    "Manual"
+                                                                }
+                                                                _ => "Duplikat",
+                                                            };
+                                                            status_chip(
+                                                                ui,
+                                                                palette,
+                                                                Tone::Neutral,
+                                                                label,
+                                                            );
+                                                        }
+
+                                                        if row.has_red() {
+                                                            status_chip(
+                                                                ui,
+                                                                palette,
+                                                                Tone::Red,
+                                                                "Koreksi",
+                                                            );
+                                                        } else if row.has_yellow() {
+                                                            status_chip(
+                                                                ui,
+                                                                palette,
+                                                                Tone::Yellow,
+                                                                "Belum",
+                                                            );
+                                                        } else if row.has_unconfirmed_date() {
+                                                            status_chip(
+                                                                ui,
+                                                                palette,
+                                                                Tone::Yellow,
+                                                                "Ambigu",
+                                                            );
+                                                        } else if row.has_invalid_or_empty_date() {
+                                                            status_chip(
+                                                                ui,
+                                                                palette,
+                                                                Tone::Red,
+                                                                "Tgl?",
+                                                            );
+                                                        } else if row.has_unknown_jenis() {
+                                                            status_chip(
+                                                                ui,
+                                                                palette,
+                                                                Tone::Red,
+                                                                "Jenis?",
+                                                            );
+                                                        } else if row.has_missing_required_text() {
+                                                            status_chip(
+                                                                ui,
+                                                                palette,
+                                                                Tone::Red,
+                                                                "Kosong",
+                                                            );
+                                                        } else {
+                                                            status_chip(
+                                                                ui,
+                                                                palette,
+                                                                Tone::Ok,
+                                                                "OK",
+                                                            );
+                                                        }
+                                                    });
+                                                });
+
+                                                // 2: No
+                                                let no_str = row
+                                                    .no
+                                                    .map(|n| n.to_string())
+                                                    .unwrap_or_else(|| "-".to_string());
+                                                fixed_col(ui, col_widths[2], |ui| {
+                                                    if ui
+                                                        .selectable_label(
+                                                            is_selected,
+                                                            RichText::new(&no_str).monospace(),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        row_clicked = Some(idx);
+                                                    }
+                                                });
+
+                                                // 3: Instansi / Pengirim
+                                                fixed_col(ui, col_widths[3], |ui| {
+                                                    if validated_cell(
+                                                        ui,
+                                                        palette,
+                                                        &row.pengirim,
+                                                        row.val_pengirim,
+                                                        is_selected,
+                                                        col_widths[3],
+                                                    ) {
+                                                        row_clicked = Some(idx);
+                                                    }
+                                                });
+
+                                                // 4: No Surat
+                                                let no_surat_disp = if row.no_surat.is_empty() {
+                                                    "-"
+                                                } else {
+                                                    row.no_surat.as_str()
+                                                };
+                                                fixed_col(ui, col_widths[4], |ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                RichText::new(no_surat_disp)
+                                                                    .monospace()
+                                                                    .small(),
+                                                            )
+                                                            .wrap()
+                                                            .sense(egui::Sense::click()),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        row_clicked = Some(idx);
+                                                    }
+                                                });
+
+                                                // 5: Jenis Surat / Hal
+                                                let jenis_disp = if row.jenis.is_empty() {
+                                                    "(tidak dikenali)"
+                                                } else {
+                                                    row.jenis.as_str()
+                                                };
+                                                fixed_col(ui, col_widths[5], |ui| {
+                                                    if validated_cell(
+                                                        ui,
+                                                        palette,
+                                                        jenis_disp,
+                                                        row.val_jenis,
+                                                        is_selected,
+                                                        col_widths[5],
+                                                    ) {
+                                                        row_clicked = Some(idx);
+                                                    }
+                                                });
+
+                                                // 6: Tanggal Masuk
+                                                fixed_col(ui, col_widths[6], |ui| {
+                                                    let date_clicked = if row.has_unconfirmed_date()
+                                                    {
+                                                        let mut clicked = false;
+                                                        Frame::new()
+                                                            .fill(palette.yellow_bg)
+                                                            .stroke(Stroke::new(
+                                                                1.0_f32,
+                                                                palette.yellow_border,
+                                                            ))
+                                                            .corner_radius(CornerRadius::same(3))
+                                                            .inner_margin(Margin::symmetric(4, 2))
+                                                            .show(ui, |ui| {
+                                                                let resp = ui.add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(format!(
+                                                                            "{} [Ambigu]",
+                                                                            row.tanggal_masuk
+                                                                        ))
+                                                                        .monospace()
+                                                                        .small()
+                                                                        .color(palette.yellow_text),
+                                                                    )
+                                                                    .wrap()
+                                                                    .sense(egui::Sense::click()),
+                                                                );
+                                                                clicked = resp.clicked();
+                                                            });
+                                                        clicked
+                                                    } else if row.has_invalid_or_empty_date() {
+                                                        let mut clicked = false;
+                                                        Frame::new()
+                                                            .fill(palette.red_bg)
+                                                            .stroke(Stroke::new(
+                                                                1.0_f32,
+                                                                palette.red_border,
+                                                            ))
+                                                            .corner_radius(CornerRadius::same(3))
+                                                            .inner_margin(Margin::symmetric(4, 2))
+                                                            .show(ui, |ui| {
+                                                                let resp = ui.add(
+                                                                    egui::Label::new(
+                                                                        RichText::new("Tgl wajib")
+                                                                            .small()
+                                                                            .color(
+                                                                                palette.red_text,
+                                                                            ),
+                                                                    )
+                                                                    .sense(egui::Sense::click()),
+                                                                );
+                                                                clicked = resp.clicked();
+                                                            });
+                                                        clicked
+                                                    } else {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&row.tanggal_masuk)
+                                                                    .monospace()
+                                                                    .small(),
+                                                            )
+                                                            .sense(egui::Sense::click()),
+                                                        )
+                                                        .clicked()
+                                                    };
+                                                    if date_clicked {
+                                                        row_clicked = Some(idx);
+                                                    }
+                                                });
+
+                                                // 7: Tanggal Kegiatan
+                                                let tgl_keg_disp = if row.tanggal_kegiatan.is_empty()
+                                                {
+                                                    "-"
+                                                } else {
+                                                    row.tanggal_kegiatan.as_str()
+                                                };
+                                                fixed_col(ui, col_widths[7], |ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                RichText::new(tgl_keg_disp).small(),
+                                                            )
+                                                            .wrap()
+                                                            .sense(egui::Sense::click()),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        row_clicked = Some(idx);
+                                                    }
+                                                });
+
+                                                // 8: Acara / Nama Kegiatan
+                                                let acara_disp = if !row.acara.trim().is_empty() {
+                                                    row.acara.as_str()
+                                                } else if !row.nama_kegiatan.trim().is_empty() {
+                                                    row.nama_kegiatan.as_str()
+                                                } else if !row.raw_summary.trim().is_empty() {
+                                                    row.raw_summary.as_str()
+                                                } else {
+                                                    ""
+                                                };
+                                                fixed_col(ui, col_widths[8], |ui| {
+                                                    if validated_cell(
+                                                        ui,
+                                                        palette,
+                                                        acara_disp,
+                                                        row.val_kegiatan,
+                                                        is_selected,
+                                                        col_widths[8],
+                                                    ) {
+                                                        row_clicked = Some(idx);
+                                                    }
+                                                });
+
+                                                // 9: Kepada
+                                                let kepada_disp = if row.kepada.is_empty() {
+                                                    "-"
+                                                } else {
+                                                    row.kepada.as_str()
+                                                };
+                                                fixed_col(ui, col_widths[9], |ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                RichText::new(kepada_disp).small(),
+                                                            )
+                                                            .wrap()
+                                                            .sense(egui::Sense::click()),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        row_clicked = Some(idx);
+                                                    }
+                                                });
                                             });
-                                        clicked
-                                    } else {
-                                        ui.selectable_label(
-                                            is_selected,
-                                            RichText::new(&row.tanggal_masuk).monospace().small(),
-                                        )
-                                        .clicked()
-                                    };
-                                    if date_clicked {
-                                        row_clicked = Some(idx);
-                                    }
-
-                                    // Tanggal Kegiatan
-                                    let tgl_keg_disp = if row.tanggal_kegiatan.is_empty() {
-                                        "-"
-                                    } else {
-                                        row.tanggal_kegiatan.as_str()
-                                    };
-                                    if ui
-                                        .selectable_label(
-                                            is_selected,
-                                            RichText::new(tgl_keg_disp).small(),
-                                        )
-                                        .clicked()
-                                    {
-                                        row_clicked = Some(idx);
-                                    }
-
-                                    // Acara / Nama Kegiatan (highlighted per val_kegiatan, wraps in full)
-                                    let acara_disp = if row.acara.trim().is_empty() {
-                                        row.nama_kegiatan.as_str()
-                                    } else {
-                                        row.acara.as_str()
-                                    };
-                                    if validated_cell(
-                                        ui,
-                                        palette,
-                                        acara_disp,
-                                        row.val_kegiatan,
-                                        is_selected,
-                                        210.0_f32,
-                                    ) {
-                                        row_clicked = Some(idx);
-                                    }
-
-                                    // Kepada
-                                    let kepada_disp = if row.kepada.is_empty() {
-                                        "-"
-                                    } else {
-                                        row.kepada.as_str()
-                                    };
-                                    if ui
-                                        .selectable_label(
-                                            is_selected,
-                                            RichText::new(kepada_disp).small(),
-                                        )
-                                        .clicked()
-                                    {
-                                        row_clicked = Some(idx);
-                                    }
-
-                                    ui.end_row();
+                                        });
                                 }
                             });
                     });
@@ -419,6 +590,18 @@ pub fn show_step2_left_pane(
             show_row_editor(ui, row, palette);
         }
     }
+}
+
+fn fixed_col(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 20.0_f32),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            add(ui);
+        },
+    );
 }
 
 fn validated_cell(
@@ -452,7 +635,9 @@ fn validated_cell(
         .corner_radius(CornerRadius::same(3))
         .inner_margin(Margin::symmetric(5, 2))
         .show(ui, |ui| {
-            ui.set_max_width(max_width);
+            let inner_w = (max_width - 12.0_f32).max(40.0_f32);
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
             let label_text = if text.trim().is_empty() { "(kosong)" } else { text };
             let resp = ui.add(
                 egui::Label::new(RichText::new(label_text).small().color(text_color))

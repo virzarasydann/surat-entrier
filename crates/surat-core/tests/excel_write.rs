@@ -221,11 +221,20 @@ fn append_to_full_month_group_shifts_rows_and_expands_merges() {
     .unwrap();
     assert!(sheet2_xml.contains(r#"ref="A26:A34""#));
     assert!(sheet2_xml.contains(r#"ref="A35:A41""#));
+    // Row 35's hyperlink (G35, UM BBM) must shift down to G36 when row 34 is inserted.
+    if sheet2_xml.contains("<hyperlinks") {
+        assert!(
+            sheet2_xml.contains(r#"ref="G36""#),
+            "hyperlink on shifted row 35 must move to G36"
+        );
+    }
 }
 
 #[test]
 fn append_to_missing_month_creates_new_group_with_no_1() {
-    // SURAT MASUK has no JUNI group, so appending JUNI creates one at the bottom with No = 1.
+    // SURAT MASUK has no JUNI group, while MEI merges A34:A40 and JULY starts at row 41.
+    // JUNI must be inserted OUTSIDE MEI's merge (row 41), shifting JULY to A42:A43,
+    // so a subsequent MEI append still gets row 38 and No = 5 without colliding with JUNI.
     let copy = copy_fixture_xlsx("append_juni_new");
     let juni_row = NewRow {
         bulan: "JUNI".to_string(),
@@ -237,12 +246,174 @@ fn append_to_missing_month_creates_new_group_with_no_1() {
     };
     append_row(&copy, "SURAT MASUK", &juni_row).unwrap();
 
+    // Verify XML placement: A34:A40 stays MEI, JUNI is at row 41, JULY moved to A42:A43.
+    let file = std::fs::File::open(&copy).unwrap();
+    let mut zip = zip::ZipArchive::new(file).unwrap();
+    let mut sheet2_xml = String::new();
+    std::io::Read::read_to_string(
+        &mut zip.by_name("xl/worksheets/sheet2.xml").unwrap(),
+        &mut sheet2_xml,
+    )
+    .unwrap();
+    assert!(sheet2_xml.contains(r#"ref="A34:A40""#));
+    assert!(sheet2_xml.contains(r#"ref="A42:A43""#));
+    assert!(
+        !sheet2_xml.contains(r#"<c r="A38""#),
+        "JUNI must NOT write into MEI's merged non-anchor cell A38"
+    );
+    assert!(sheet2_xml.contains(r#"<c r="A41""#));
+
+    // Subsequent MEI append must cleanly land in MEI with No = 5, keeping JUNI at No = 1.
+    append_row(&copy, "SURAT MASUK", &um_bbm_new_row()).unwrap();
     let s = read_sheet(&copy, "SURAT MASUK").unwrap();
-    let added = s
+    let juni_found = s
         .rows
         .iter()
         .find(|r| r.file_surat == juni_row.file_surat)
         .expect("JUNI row missing");
-    assert_eq!(added.month_label.as_deref(), Some("JUNI"));
-    assert_eq!(added.no, Some(1));
+    assert_eq!(juni_found.month_label.as_deref(), Some("JUNI"));
+    assert_eq!(juni_found.no, Some(1));
+    let mei_found = s
+        .rows
+        .iter()
+        .find(|r| r.file_surat == "5. Koordinasi Tambahan UM BBM.pdf")
+        .expect("MEI row missing");
+    assert_eq!(mei_found.no, Some(5));
+}
+
+#[test]
+fn append_to_surat_keluar_uses_dynamic_columns_and_rejects_non_register_sheet() {
+    let copy = copy_fixture_xlsx("append_keluar_dynamic");
+    let row = NewRow {
+        bulan: "MEI".to_string(),
+        tanggal_masuk_text: "15/05/2026".to_string(),
+        jenis: "Surat Izin Kegiatan".to_string(),
+        nama_kegiatan: "Kegiatan Uji Dinamis".to_string(),
+        pengirim: "HMD TEP 2026".to_string(),
+        file_surat: "15.05.01 Uji Dinamis.pdf".to_string(),
+    };
+    append_row(&copy, "SURAT KELUAR", &row).unwrap();
+
+    let s = read_sheet(&copy, "SURAT KELUAR").unwrap();
+    let added = s
+        .rows
+        .iter()
+        .find(|r| r.file_surat == row.file_surat)
+        .expect("row appended to SURAT KELUAR not found");
+    assert_eq!(added.nama_kegiatan, "Kegiatan Uji Dinamis");
+    assert_eq!(added.pengirim, "HMD TEP 2026");
+    // Column E in SURAT KELUAR is "Tujuan", NOT "Nama Kegiatan"!
+    assert!(
+        added.raw.get(4).map(String::as_str).unwrap_or("").is_empty(),
+        "SURAT KELUAR col E (Tujuan) must not be overwritten with nama_kegiatan: {:?}",
+        added.raw
+    );
+
+    // Non-register sheet must return Err rather than corrupting cells.
+    assert!(append_row(&copy, "HALAMAN UTAMA", &row).is_err());
+}
+
+#[test]
+fn append_to_generic_row1_excel_without_bulan_appends_dynamically() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let dir = temp_test_dir("generic_row1_write");
+    let path = dir.join("custom_register.xlsx");
+    let sheet_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>No</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>Tanggal</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>Instansi</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>Jenis Surat</t></is></c>
+      <c r="E1" t="inlineStr"><is><t>Nama Kegiatan</t></is></c>
+      <c r="F1" t="inlineStr"><is><t>File Surat</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2"><v>1</v></c>
+      <c r="B2" t="inlineStr"><is><t>10/06/2026</t></is></c>
+      <c r="C2" t="inlineStr"><is><t>BEM</t></is></c>
+      <c r="D2" t="inlineStr"><is><t>Undangan</t></is></c>
+      <c r="E2" t="inlineStr"><is><t>Rapat Awal</t></is></c>
+      <c r="F2" t="inlineStr"><is><t>awal.pdf</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+
+    let file = std::fs::File::create(&path).unwrap();
+    let mut w = zip::ZipWriter::new(file);
+    let opts = SimpleFileOptions::default();
+    for (name, body) in [
+        ("[Content_Types].xml", r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#),
+        ("_rels/.rels", r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#),
+        ("xl/workbook.xml", r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ("xl/worksheets/sheet1.xml", sheet_xml),
+    ] {
+        w.start_file(name, opts).unwrap();
+        w.write_all(body.as_bytes()).unwrap();
+    }
+    w.finish().unwrap();
+
+    let new_row = NewRow {
+        bulan: "JUNI".to_string(),
+        tanggal_masuk_text: "12/06/2026".to_string(),
+        jenis: "Pemberitahuan".to_string(),
+        nama_kegiatan: "Rapat Kedua".to_string(),
+        pengirim: "Fakultas".to_string(),
+        file_surat: "kedua.pdf".to_string(),
+    };
+    append_row(&path, "Sheet1", &new_row).unwrap();
+
+    let s = read_sheet(&path, "Sheet1").unwrap();
+    assert_eq!(s.rows.len(), 2);
+    assert_eq!(s.rows[1].no, Some(2));
+    assert_eq!(s.rows[1].tanggal_masuk_text, "12/06/2026");
+    assert_eq!(s.rows[1].pengirim, "Fakultas");
+    assert_eq!(s.rows[1].jenis, "Pemberitahuan");
+    assert_eq!(s.rows[1].nama_kegiatan, "Rapat Kedua");
+    assert_eq!(s.rows[1].file_surat, "kedua.pdf");
+}
+
+#[test]
+fn new_register_groups_interleaved_months_cleanly() {
+    let dir = temp_test_dir("interleaved_months");
+    let path = dir.join("interleaved.xlsx");
+    let rows = vec![
+        NewRow {
+            bulan: "MEI".into(),
+            tanggal_masuk_text: "10/05/2026".into(),
+            jenis: "Undangan".into(),
+            nama_kegiatan: "Acara Mei 1".into(),
+            pengirim: "A".into(),
+            file_surat: "m1.pdf".into(),
+        },
+        NewRow {
+            bulan: "APRIL".into(),
+            tanggal_masuk_text: "02/04/2026".into(),
+            jenis: "Undangan".into(),
+            nama_kegiatan: "Acara April 1".into(),
+            pengirim: "B".into(),
+            file_surat: "a1.pdf".into(),
+        },
+        NewRow {
+            bulan: "MEI".into(),
+            tanggal_masuk_text: "12/05/2026".into(),
+            jenis: "Undangan".into(),
+            nama_kegiatan: "Acara Mei 2".into(),
+            pengirim: "C".into(),
+            file_surat: "m2.pdf".into(),
+        },
+    ];
+    create_new_register(&path, "SURAT MASUK", &rows).unwrap();
+    let s = read_sheet(&path, "SURAT MASUK").unwrap();
+    assert_eq!(s.rows.len(), 3);
+    assert_eq!(s.rows[0].tanggal_masuk_text, "02/04/2026");
+    assert_eq!(s.rows[0].no, Some(1));
+    assert_eq!(s.rows[1].tanggal_masuk_text, "10/05/2026");
+    assert_eq!(s.rows[1].no, Some(1));
+    assert_eq!(s.rows[2].tanggal_masuk_text, "12/05/2026");
+    assert_eq!(s.rows[2].no, Some(2));
 }

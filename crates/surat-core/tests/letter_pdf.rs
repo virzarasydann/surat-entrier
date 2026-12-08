@@ -101,3 +101,29 @@ acara : Pameran Pascadiklat Himafo 42
     );
     assert_eq!(l.acara.as_deref(), Some("Pameran Pascadiklat Himafo 42"));
 }
+
+#[test]
+fn blank_yth_and_body_tanggal_do_not_capture_wrong_lines() {
+    let sample = "\
+Nomor : 09/HMD-TEP/III/2026
+Yth.
+Hal : Pemberitahuan Jadwal
+
+Dengan hormat,
+Sehubungan dengan kegiatan yang dilaksanakan pada:
+Tanggal : 20 Maret 2026
+";
+    let l = parse_letter_text(sample);
+    assert_eq!(l.nomor.as_deref(), Some("09/HMD-TEP/III/2026"));
+    assert_eq!(l.hal.as_deref(), Some("Pemberitahuan Jadwal"));
+    assert!(
+        l.kepada.is_none(),
+        "blank Yth. must not steal Hal line, got: {:?}",
+        l.kepada
+    );
+    assert!(
+        l.tanggal_surat.is_none(),
+        "body event Tanggal: must not populate tanggal_surat, got: {:?}",
+        l.tanggal_surat
+    );
+}

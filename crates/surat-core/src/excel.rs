@@ -46,19 +46,9 @@ pub fn read_sheet(path: &Path, sheet_name: &str) -> Result<Sheet> {
         }
     };
 
-    // Header spans rows 4–5 (0-based indices 3–4): column A ("Bulan") lives in row 4,
-    // while data column labels live in row 5.
-    let mut columns = Vec::new();
-    let mut last_non_empty_col = 0usize;
-    for c in 0..=end_col {
-        let r5 = cell_plain_text(range.get_value((4, c)), None);
-        let r4 = cell_plain_text(range.get_value((3, c)), None);
-        let header = if !r5.is_empty() { r5 } else { r4 };
-        if !header.is_empty() {
-            last_non_empty_col = c as usize;
-        }
-        columns.push(header);
-    }
+    // Dynamically detect the header row (scans rows 0..=15 so row-1 standard sheets,
+    // row-2 titled sheets, and HMD's row 4-5 dual header all work without tight coupling).
+    let (header_row, columns) = detect_header_row_and_columns(&range, end_row, end_col);
     if columns.is_empty() {
         return Ok(Sheet {
             name: sheet_name.to_string(),
@@ -66,38 +56,53 @@ pub fn read_sheet(path: &Path, sheet_name: &str) -> Result<Sheet> {
             rows: Vec::new(),
         });
     }
-    columns.truncate(last_non_empty_col + 1);
 
     let col_map = ColumnMap::from_headers(&columns);
     let mut rows = Vec::new();
 
-    // Data starts on row 6 (0-based index 5).
-    for r in 5..=end_row {
+    for r in (header_row + 1)..=end_row {
         let mut raw = Vec::with_capacity(columns.len());
-        let mut has_data_beyond_month = false;
+        let mut has_data = false;
 
         for c in 0..columns.len() {
             let cell = range.get_value((r, c as u32));
             let text = cell_plain_text(cell, date_orders.get(&(r, c as u32)).copied());
-            if c > 0 && !text.is_empty() {
-                has_data_beyond_month = true;
+            let is_bulan_col = col_map.bulan == Some(c);
+            if !is_bulan_col && !text.is_empty() {
+                has_data = true;
             }
             raw.push(text);
         }
 
-        if !has_data_beyond_month {
+        if !has_data {
             continue;
         }
 
-        let month_label = non_empty(&raw, col_map.bulan);
-        let (tanggal_masuk_text, tanggal_ambiguous) =
-            read_date_cell(range.get_value((r, col_map.tanggal as u32)), date_orders.get(&(r, col_map.tanggal as u32)).copied());
-        let no = parse_u32_cell(range.get_value((r, col_map.no as u32)));
-        let jenis = get_str(&raw, col_map.jenis);
-        let nama_kegiatan = get_str(&raw, col_map.nama_kegiatan);
-        let pengirim = get_str(&raw, col_map.pengirim);
+        let month_label = col_map.bulan.and_then(|idx| non_empty(&raw, idx));
+        let (tanggal_masuk_text, tanggal_ambiguous) = match col_map.tanggal {
+            Some(tc) => read_date_cell(
+                range.get_value((r, tc as u32)),
+                date_orders.get(&(r, tc as u32)).copied(),
+            ),
+            None => (String::new(), false),
+        };
+        let no = col_map
+            .no
+            .and_then(|nc| parse_u32_cell(range.get_value((r, nc as u32))));
+        let jenis = col_map.jenis.map(|idx| get_str(&raw, idx)).unwrap_or_default();
+        let nama_kegiatan = col_map
+            .nama_kegiatan
+            .map(|idx| get_str(&raw, idx))
+            .unwrap_or_default();
+        let pengirim = col_map
+            .pengirim
+            .map(|idx| get_str(&raw, idx))
+            .unwrap_or_default();
         let file_surat = {
-            let primary = get_str(&raw, col_map.file_surat);
+            let primary = col_map
+                .file_surat
+                .map(|idx| get_str(&raw, idx))
+                .unwrap_or_default();
             if primary.is_empty() {
                 col_map
                     .file_surat_fallback
@@ -128,14 +133,151 @@ pub fn read_sheet(path: &Path, sheet_name: &str) -> Result<Sheet> {
     })
 }
 
+/// Returns true when the detected headers contain at least two recognized letter-register columns
+/// (so non-register sheets like `HALAMAN UTAMA` are rejected before writing).
+pub fn is_register_sheet(columns: &[String]) -> bool {
+    let map = ColumnMap::from_headers(columns);
+    let hits = [
+        map.tanggal.is_some(),
+        map.jenis.is_some(),
+        map.nama_kegiatan.is_some(),
+        map.pengirim.is_some(),
+        map.file_surat.is_some(),
+    ]
+    .into_iter()
+    .filter(|&b| b)
+    .count();
+    hits >= 2
+}
+
+fn header_keyword_score(cells: &[String]) -> usize {
+    let mut score = 0usize;
+    let mut seen_tgl = false;
+    let mut seen_no = false;
+    let mut seen_jenis = false;
+    let mut seen_keg = false;
+    let mut seen_pengirim = false;
+    let mut seen_file = false;
+    let mut seen_bulan = false;
+
+    for raw in cells {
+        let h = raw.trim().to_lowercase();
+        if h.is_empty() || h.len() > 40 {
+            continue;
+        }
+        if !seen_bulan && h == "bulan" {
+            seen_bulan = true;
+            score += 1;
+        } else if !seen_tgl && (h.contains("tanggal") || h == "tgl" || h.starts_with("tgl ")) {
+            seen_tgl = true;
+            score += 2;
+        } else if !seen_no && (h == "no" || h == "no." || h == "nomor") {
+            seen_no = true;
+            score += 1;
+        } else if !seen_jenis && (h.contains("jenis") || h == "hal" || h == "perihal") {
+            seen_jenis = true;
+            score += 2;
+        } else if !seen_keg
+            && (h.contains("nama kegiatan") || h == "kegiatan" || h == "acara" || h.contains("uraian"))
+        {
+            seen_keg = true;
+            score += 2;
+        } else if !seen_pengirim
+            && (h.contains("pengirim")
+                || h.contains("instansi")
+                || h.contains("pengaju")
+                || h.contains("asal surat"))
+        {
+            seen_pengirim = true;
+            score += 2;
+        } else if !seen_file && (h.contains("file") || h.contains("berkas") || h.contains("lampiran"))
+        {
+            seen_file = true;
+            score += 2;
+        }
+    }
+    score
+}
+
+fn detect_header_row_and_columns(
+    range: &calamine::Range<Data>,
+    end_row: u32,
+    end_col: u32,
+) -> (u32, Vec<String>) {
+    let scan_limit = end_row.min(15);
+    let mut best_row: Option<u32> = None;
+    let mut best_score = 0usize;
+    let mut first_multi_col_row: Option<u32> = None;
+    let mut first_non_empty_row: Option<u32> = None;
+
+    for r in 0..=scan_limit {
+        let row_vals: Vec<String> = (0..=end_col)
+            .map(|c| cell_plain_text(range.get_value((r, c)), None))
+            .collect();
+        let non_empty_count = row_vals.iter().filter(|s| !s.is_empty()).count();
+        if non_empty_count > 0 && first_non_empty_row.is_none() {
+            first_non_empty_row = Some(r);
+        }
+        if non_empty_count >= 2 && first_multi_col_row.is_none() {
+            first_multi_col_row = Some(r);
+        }
+        let score = header_keyword_score(&row_vals);
+        if score > best_score {
+            best_score = score;
+            best_row = Some(r);
+        }
+    }
+
+    let header_row = if best_score >= 3 {
+        best_row.unwrap_or(0)
+    } else {
+        first_multi_col_row.or(first_non_empty_row).unwrap_or(0)
+    };
+
+    let mut columns = Vec::new();
+    let mut last_non_empty_col = 0usize;
+    let mut any_header = false;
+    for c in 0..=end_col {
+        let primary = cell_plain_text(range.get_value((header_row, c)), None);
+        let merged_above = if primary.is_empty() && header_row > 0 {
+            let above = cell_plain_text(range.get_value((header_row - 1, c)), None);
+            // Pull parent label for vertically merged headers like `A4:A5 = "Bulan"`,
+            // while ignoring long banner titles.
+            if !above.is_empty() && above.len() <= 24 {
+                above
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        let header = if !primary.is_empty() {
+            primary
+        } else {
+            merged_above
+        };
+        if !header.is_empty() {
+            last_non_empty_col = c as usize;
+            any_header = true;
+        }
+        columns.push(header);
+    }
+
+    if !any_header {
+        return (header_row, Vec::new());
+    }
+    columns.truncate(last_non_empty_col + 1);
+    (header_row, columns)
+}
+
 struct ColumnMap {
-    bulan: usize,
-    tanggal: usize,
-    no: usize,
-    jenis: usize,
-    nama_kegiatan: usize,
-    pengirim: usize,
-    file_surat: usize,
+    bulan: Option<usize>,
+    tanggal: Option<usize>,
+    no: Option<usize>,
+    jenis: Option<usize>,
+    nama_kegiatan: Option<usize>,
+    pengirim: Option<usize>,
+    file_surat: Option<usize>,
     file_surat_fallback: Option<usize>,
 }
 
@@ -144,24 +286,25 @@ impl ColumnMap {
         let lower: Vec<String> = columns.iter().map(|c| c.trim().to_lowercase()).collect();
         let find = |pred: fn(&str) -> bool| lower.iter().position(|h| pred(h));
 
-        let bulan = find(|h| h == "bulan").unwrap_or(0);
-        let tanggal = find(|h| h.contains("tanggal")).unwrap_or(1);
-        let no = find(|h| h == "no" || h == "no.").unwrap_or(2);
-        let jenis = find(|h| h.contains("jenis")).unwrap_or(3);
-        let nama_kegiatan = find(|h| h.contains("nama kegiatan")).unwrap_or(4);
-        let pengirim = find(|h| h.contains("pengirim"))
-            .or_else(|| find(|h| h.contains("pengaju")))
-            .unwrap_or(5);
+        let bulan = find(|h| h == "bulan");
+        let tanggal = find(|h| h.contains("tanggal") || h == "tgl" || h.starts_with("tgl "));
+        let no = find(|h| h == "no" || h == "no." || h == "nomor");
+        let jenis = find(|h| h.contains("jenis") || h == "hal" || h == "perihal");
+        let nama_kegiatan = find(|h| {
+            h.contains("nama kegiatan") || h == "kegiatan" || h == "acara" || h.contains("uraian")
+        });
+        let pengirim = find(|h| h.contains("pengirim") || h.contains("instansi") || h.contains("asal"))
+            .or_else(|| find(|h| h.contains("pengaju")));
 
         let resmi_file = find(|h| h.contains("resmi") && h.contains("file"));
         let draft_file = find(|h| h.contains("draft") && h.contains("file"));
-        let generic_file = find(|h| h.contains("file surat"));
+        let generic_file = find(|h| h.contains("file surat") || h == "file" || h.contains("berkas"));
 
         let (file_surat, file_surat_fallback) = match (resmi_file, draft_file, generic_file) {
-            (Some(r), d, _) => (r, d),
-            (None, Some(d), _) => (d, None),
-            (None, None, Some(g)) => (g, None),
-            (None, None, None) => (6, None),
+            (Some(r), d, _) => (Some(r), d),
+            (None, Some(d), _) => (Some(d), None),
+            (None, None, Some(g)) => (Some(g), None),
+            (None, None, None) => (None, None),
         };
 
         Self {

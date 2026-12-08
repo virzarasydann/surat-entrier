@@ -146,3 +146,31 @@ fn word_table_handles_100_plus_rows_and_long_acara_without_dropping_rows() {
 
     let _ = std::fs::remove_file(&out);
 }
+
+#[test]
+fn word_preserves_multiline_acara_without_concatenating_words() {
+    let out = temp_out_docx("multiline_acara");
+    let rows = vec![ExportRow {
+        no: Some(1),
+        instansi: "Fakultas".into(),
+        no_surat: "01/FIP/V/2026".into(),
+        hal: "Undangan".into(),
+        tanggal_masuk: "2026-05-14".into(),
+        tanggal_kegiatan: "15 Mei 2026".into(),
+        acara: "Rapat Koordinasi\nOrmawa Angkatan 2024".into(),
+        kepada: "Ketua HMD TEP".into(),
+        bulan: String::new(),
+    }];
+    build_recap_docx(&rows, &out).unwrap();
+    let text = extract_docx_text(&out).unwrap();
+    assert!(
+        !text.contains("KoordinasiOrmawa"),
+        "multiline Acara must not glue words together: {text}"
+    );
+    assert!(text.contains("Rapat Koordinasi"));
+    assert!(text.contains("Ormawa Angkatan 2024"));
+    assert!(text.contains("MEI"), "ISO date 2026-05-14 must group under MEI");
+    assert!(text.contains("14/05/2026"));
+
+    let _ = std::fs::remove_file(&out);
+}
