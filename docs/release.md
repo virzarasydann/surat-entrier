@@ -42,8 +42,8 @@ zip -j output/SuratEntrier-macos-$(uname -m).zip SuratEntrier README.md
 Pushing any `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) or triggering `.github/workflows/release.yml` via `workflow_dispatch` builds and publishes all four single-binary archives plus `SHA256SUMS.txt` on GitHub Releases:
 
 - `SuratEntrier-windows-x86_64.zip` (`SuratEntrier.exe`, built and tested on `windows-latest`)
-- `SuratEntrier-macos-arm64.zip` (`SuratEntrier`, built, stripped, ad-hoc signed, and tested on `macos-14`)
-- `SuratEntrier-macos-x86_64.zip` (`SuratEntrier`, cross-compiled, stripped, and ad-hoc signed on `macos-14`)
+- `SuratEntrier-macos-arm64.zip` (`SuratEntrier`, built, stripped, ad-hoc signed, and tested on `macos-15`)
+- `SuratEntrier-macos-x86_64.zip` (`SuratEntrier`, cross-compiled, stripped, and ad-hoc signed on `macos-15`)
 - `SuratEntrier-linux-x86_64.zip` (`surat_entrier`, built and tested on `ubuntu-latest`)
 
 ## Release Verification Checklist

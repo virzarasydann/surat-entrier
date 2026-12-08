@@ -31,13 +31,13 @@ jobs:
             bin_src: target/x86_64-pc-windows-msvc/release/surat_entrier.exe
             bin_dst: SuratEntrier.exe
             run_tests: true
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             artifact: SuratEntrier-macos-arm64
             bin_src: target/aarch64-apple-darwin/release/surat_entrier
             bin_dst: SuratEntrier
             run_tests: true
-          - os: macos-14
+          - os: macos-15
             target: x86_64-apple-darwin
             artifact: SuratEntrier-macos-x86_64
             bin_src: target/x86_64-apple-darwin/release/surat_entrier
