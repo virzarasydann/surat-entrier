@@ -8,6 +8,7 @@ description = "UI-free core logic for SuratEntrier (Excel, PDF, DOCX, recap Word
 calamine = { version = "0.40", features = ["dates"] }
 chrono = { version = "0.4", features = ["serde"] }
 docx-rs = "0.4"
+hayro = "0.10"
 pdf-extract = "0.12"
 quick-xml = "0.42"
 regex = "1"

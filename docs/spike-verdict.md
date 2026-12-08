@@ -42,3 +42,13 @@ Date: 2026-12-08. Verified directly on the ThinkPad against the real fixture fil
   3. Edits only the target worksheet XML: fills the next pre-formatted empty row inside an existing merged month block (e.g. `MEI` `A34:A40`), or shifts rows + updates `<mergeCells>` when a month block is full (e.g. `APRIL` `A26:A33` -> `A26:A34`), or appends a new month group (e.g. `JUNI`, `No = 1`). Cells stay in strict ascending column order (`A..G` before `H..M`) using `t="inlineStr"` so `sharedStrings.xml` is never mutated.
   4. Writes to a hidden sibling temp file and atomically renames over the destination.
 - Verified with `calamine::read_sheet` (100% row-for-row identity on `SURAT KELUAR` and untouched `SURAT MASUK` rows including the `05/02/2026` date trap) and LibreOffice headless conversion (`libreoffice --headless --convert-to pdf`, exit 0).
+
+## Task 6b: In-App PDF Renderer
+
+### Chosen: `hayro = "0.10"` (100% Pure Rust, UI-free in `crates/surat-core/src/pdf_render.rs`)
+- **Result: PASS.** Rendered `Undangan_UM_BBM.pdf` page 1 (`892x1262` at `1.5x` scale in `<1s` debug build) cleanly with full legibility: UM logo, Kop Surat, `Nomor`, `Hal`, `Yth. Daftar Terlampir`, `hari, tanggal`, `acara`, QR code, purple stamp, and signature all rendered accurately.
+- **Why `hayro` beats `pdfium-render`:**
+  - `#![forbid(unsafe_code)]`, pure Rust with embedded standard fonts & CMaps (`default = ["embed-fonts", "embed-cmaps"]`).
+  - **Zero native helper libraries** (no `libpdfium.so` / `pdfium.dll` / `libpdfium.dylib` to bundle alongside the binary on Linux/Windows/macOS).
+  - Keeps SuratEntrier a true single-binary executable on every OS with zero install step.
+- **Module placement:** Lives UI-free in `crates/surat-core/src/pdf_render.rs` (`pdf_page_count`, `render_pdf_page -> RenderedPage { width, height, rgba }`); `src/ui/pdf_viewer.rs` in Task 6b will only upload the current page's RGBA buffer to an `egui::TextureHandle` (caching one page at a time) plus page nav & zoom controls.
