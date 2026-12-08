@@ -1,0 +1,18 @@
+[workspace]
+members = [".", "crates/surat-core"]
+resolver = "2"
+
+[package]
+name = "surat-entrier"
+version = "0.1.0"
+edition = "2021"
+description = "Single-binary Rust desktop app for HMD TEP FIP UM 2026 letter recap"
+
+[[bin]]
+name = "surat_entrier"
+path = "src/main.rs"
+
+[dependencies]
+surat-core = { path = "crates/surat-core" }
+eframe = "0.31"
+rfd = "0.15"
