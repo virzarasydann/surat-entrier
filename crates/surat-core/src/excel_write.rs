@@ -84,6 +84,8 @@ pub fn append_row(path: &Path, sheet_name: &str, row: &NewRow) -> Result<()> {
             .map_err(|e| CoreError::ExcelWrite(e.to_string()))?;
     }
 
+    // Close the source archive handle before renaming over `path` (required on Windows).
+    drop(src_zip);
     fs::rename(&tmp_path, path)?;
     Ok(())
 }

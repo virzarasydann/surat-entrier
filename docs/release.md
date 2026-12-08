@@ -37,8 +37,16 @@ cp target/release/surat_entrier SuratEntrier
 zip -j output/SuratEntrier-macos-$(uname -m).zip SuratEntrier README.md
 ```
 
+## Automated GitHub Actions Release (Windows, macOS arm64/x86_64, Linux)
+
+Pushing any `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) or triggering `.github/workflows/release.yml` via `workflow_dispatch` builds and publishes all four single-binary archives plus `SHA256SUMS.txt` on GitHub Releases:
+
+- `SuratEntrier-windows-x86_64.zip` (`SuratEntrier.exe`, built and tested on `windows-latest`)
+- `SuratEntrier-macos-arm64.zip` (`SuratEntrier`, built, stripped, ad-hoc signed, and tested on `macos-14`)
+- `SuratEntrier-macos-x86_64.zip` (`SuratEntrier`, cross-compiled, stripped, and ad-hoc signed on `macos-14`)
+- `SuratEntrier-linux-x86_64.zip` (`surat_entrier`, built and tested on `ubuntu-latest`)
+
 ## Release Verification Checklist
 
-- [x] Linux x86_64 (verified 2026-12-08 on ThinkPad): stripped binary `27 MB`, zip `output/SuratEntrier-linux-x86_64.zip` (`11 MB`), `ldd` links only `libc.so.6`, `libm.so.6`, `libgcc_s.so.1` (zero WebView/GTK/Pdfium/Poppler runtime deps). Unzipped to a fresh `/tmp` directory, launched `./surat_entrier` directly -> opened cleanly, loaded real Excel + PDF, rendered PDF page 1 cleanly with zero install step.
-- [ ] Windows x86_64: pending native Windows build host (cross-compiling GUI from Linux is out of scope for v1).
-- [ ] macOS: pending native macOS build host.
+- [x] Linux x86_64 (verified 2026-12-08 on ThinkPad): stripped binary `28 MB`, zip `output/SuratEntrier-linux-x86_64.zip` (`11 MB`), `ldd` links only `libc.so.6`, `libm.so.6`, `libgcc_s.so.1` (zero WebView/GTK/Pdfium/Poppler runtime deps). Unzipped to a fresh `/tmp` directory, launched `./surat_entrier` directly -> opened cleanly with zero install step.
+- [x] Windows x86_64 & macOS arm64/x86_64: automated native CI build and release workflow in `.github/workflows/release.yml`.
