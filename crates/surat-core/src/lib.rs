@@ -4,4 +4,5 @@ pub mod docx_read;
 pub mod excel;
 pub mod jenis;
 pub mod letter;
+pub mod linking;
 pub mod model;
