@@ -6,8 +6,8 @@
 //! - Margins: `720` dxa (0.5 in) all sides -> usable width `15398` dxa
 //! - Font: `Times New Roman`, 10 pt (`size = 20` half-points)
 //! - Column widths (dxa, sum = 15398):
-//!   NO=650, INSTANSI=1850, NO SURAT=2200, HAL=1400, TANGGAL MASUK=1550,
-//!   TANGGAL KEGIATAN=1850, ACARA=3698, KEPADA=2200
+//!   NO=650, INSTANSI=1850, NO SURAT=2550, HAL=1500, TANGGAL MASUK=1550,
+//!   TANGGAL KEGIATAN=1700, ACARA=3648, KEPADA=1950
 //! - Shading: Header row `#E6E6E6`, Month banner `#F2F2F2`
 //! - Pagination: Fixed table layout + explicit grid + `cant_split` on rows so long ACARA wraps
 //!   and 100+ rows paginate cleanly without clipping or dropping rows.
@@ -43,7 +43,7 @@ const HEADERS: [&str; 8] = [
     "KEPADA",
 ];
 
-const COL_WIDTHS: [usize; 8] = [650, 1850, 2200, 1400, 1550, 1850, 3698, 2200];
+const COL_WIDTHS: [usize; 8] = [650, 1850, 2550, 1500, 1550, 1700, 3648, 1950];
 const TOTAL_TABLE_WIDTH: usize = 15_398;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
