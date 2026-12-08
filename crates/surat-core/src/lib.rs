@@ -7,3 +7,4 @@ pub mod jenis;
 pub mod letter;
 pub mod linking;
 pub mod model;
+pub mod word;
