@@ -31,3 +31,14 @@ Date: 2026-12-08. Verified directly on the ThinkPad against the real fixture fil
 
 ### 4. DOCX Recap Table Merge — Chosen: `docx-rs = "0.4"` (`0.4.22`)
 - `TableCell::new().grid_span(8)` emits `<w:gridSpan w:val="8" />` cleanly in `word/document.xml`. No hand-written XML fallback needed for month banners.
+
+## Task 5b: Excel Write-Back (`.xlsx`)
+
+### Chosen: Surgical OOXML ZIP Patcher (`zip` + `quick-xml`, zero new crates)
+- `umya-spreadsheet` could not be fetched while crates.io DNS was offline, and re-serializing an entire workbook risks dropping `xl/drawings/*`, custom `mm/dd/yyyy` `numFmt`s, or altering untouched sheets.
+- Our surgical patcher in `crates/surat-core/src/excel_write.rs`:
+  1. Copies the original workbook to `<stem>.bak-<timestamp>.xlsx` in the same directory first.
+  2. Uses `zip::ZipWriter::raw_copy_file` to copy every untouched entry (`HALAMAN UTAMA`, `SURAT KELUAR`, `REKAP NOTULENSI`, `xl/styles.xml`, `xl/sharedStrings.xml`, `xl/drawings/*`, `xl/theme/*`) **byte-for-byte identically**.
+  3. Edits only the target worksheet XML: fills the next pre-formatted empty row inside an existing merged month block (e.g. `MEI` `A34:A40`), or shifts rows + updates `<mergeCells>` when a month block is full (e.g. `APRIL` `A26:A33` -> `A26:A34`), or appends a new month group (e.g. `JUNI`, `No = 1`). Cells stay in strict ascending column order (`A..G` before `H..M`) using `t="inlineStr"` so `sharedStrings.xml` is never mutated.
+  4. Writes to a hidden sibling temp file and atomically renames over the destination.
+- Verified with `calamine::read_sheet` (100% row-for-row identity on `SURAT KELUAR` and untouched `SURAT MASUK` rows including the `05/02/2026` date trap) and LibreOffice headless conversion (`libreoffice --headless --convert-to pdf`, exit 0).

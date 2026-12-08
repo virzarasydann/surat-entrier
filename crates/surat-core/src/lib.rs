@@ -2,6 +2,7 @@
 
 pub mod docx_read;
 pub mod excel;
+pub mod excel_write;
 pub mod jenis;
 pub mod letter;
 pub mod linking;
